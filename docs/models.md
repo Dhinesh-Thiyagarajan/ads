@@ -59,7 +59,7 @@ Choose the engine in **AI settings → Creative generation**:
 |---|---|---|---|
 | `sdxl` | `checkpoints/sd_xl_base_1.0.safetensors` | 18 | Installed by `setup.sh --with-images`. Runs on 8 GB+ GPUs. |
 | `qwen_image` | `diffusion_models/qwen_image_2512_fp8_e4m3fn.safetensors`, `text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors`, `vae/qwen_image_vae.safetensors` | 20 | Best quality and in-image text. Needs about 24 GB or more of GPU memory. |
-| `z_image` | `diffusion_models/z_image_turbo_bf16.safetensors`, `text_encoders/qwen_3_4b.safetensors`, `vae/ae.safetensors` | 8 | Fast and lighter alternative. |
+| `z_image` | `diffusion_models/z_image_turbo_int8_convrot.safetensors` (6.2 GB), `text_encoders/qwen_3_4b_fp8_mixed.safetensors` (5.6 GB), `vae/ae.safetensors` | 8 | Tested on a 4 GB GTX 1650: about 3 minutes per image, much better than SDXL. Best choice for laptops. |
 
 To install the local SDXL service after a text-only setup:
 

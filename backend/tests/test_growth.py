@@ -130,6 +130,25 @@ class GrowthTests(unittest.TestCase):
             self.assertTrue(growth.write_ad_copy(self.bid))
         return self.client.get(self.path + "/ads").json()["campaigns"][0]
 
+    def test_long_ad_headlines_are_never_cut_mid_word(self):
+        self.assertEqual(growth.clip("Saturday Doubt-Clearing Sessions: Get Personal Help", 40),
+                         "Saturday Doubt-Clearing Sessions: Get")
+        self.assertEqual(growth.clip("Short", 40), "Short")
+        post = self.published(external="page-1_boost")
+        with patch.dict(os.environ, {"SANDBOX_MODE": "true"}):
+            account = self.client.post(self.path + "/ads/sandbox/meta_ads").json()
+        self.client.post(self.path + "/ads/campaigns", json={
+            "post_id": post["id"], "ad_account_id": account["id"], "objective": "engagement",
+            "daily_budget": 300, "days": 7, "audience": {"countries": ["in"]}})
+        copy = AdCopy(primary_text="Practise Python every day with us.",
+                      headline="Weekend Python Practice Sessions: Get Personal Help Now",
+                      headlines=["Weekend Python Practice"], description="Join our small weekend batches now")
+        with patch.object(Writer, "ad_copy", return_value=copy):
+            self.assertTrue(growth.write_ad_copy(self.bid))
+        written = self.client.get(self.path + "/ads").json()["campaigns"][0]["copy"]
+        self.assertEqual(written["headline"], "Weekend Python Practice")
+        self.assertEqual(written["description"], "Join our small weekend batches")
+
     def test_campaigns_need_approval_within_caps(self):
         campaign = self.sandbox_campaign()
         self.assertEqual(campaign["status"], "awaiting_approval")

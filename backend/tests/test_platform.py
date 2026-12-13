@@ -18,7 +18,7 @@ from psycopg import sql
 from psycopg.rows import dict_row
 
 # Fixed engine defaults, set before the backend loads .env (which never overrides), so tests don't depend on local settings.
-os.environ.update(TEXT_ENGINE="ollama", IMAGE_ENGINE="comfyui", COMFYUI_FAMILY="sdxl",
+os.environ.update(OLLAMA_NUM_GPU="", TEXT_ENGINE="ollama", IMAGE_ENGINE="comfyui", COMFYUI_FAMILY="sdxl",
                   COMFYUI_MODEL="sd_xl_base_1.0.safetensors", OLLAMA_MODEL="qwen3:4b-instruct-2507-q4_K_M")
 
 from backend import core, creative as design, media, social, workers  # noqa: E402
@@ -283,8 +283,16 @@ class AdapterTests(unittest.TestCase):
             copy = model.draft(PROFILE,{"topic":"Python"},"instagram")
             self.assertEqual(copy.hashtags,["#Python"])
             self.assertEqual(generate.call_count,2)
-            self.assertEqual(generate.call_args.kwargs["json"]["keep_alive"],0)
             self.assertIn("image_prompt",generate.call_args.kwargs["json"]["format"]["properties"])
+            # stays loaded for the rest of the job; the worker unloads it before images
+            self.assertEqual(generate.call_args.kwargs["json"]["keep_alive"],"5m")
+            self.assertNotIn("num_gpu",generate.call_args.kwargs["json"]["options"])
+            self.assertEqual(generate.call_args.kwargs["json"]["options"]["num_predict"],1400)
+        with patch.dict(os.environ,{"OLLAMA_NUM_GPU":"24"}):
+            self.assertEqual(model.options(0,"task",Copy)["num_gpu"],24)
+        with patch("backend.ai.httpx.post") as unload:
+            model.release()
+        self.assertEqual(unload.call_args.kwargs["json"],{"model":model.config.model,"keep_alive":0})
         with patch.object(model,"models",return_value=[]):
             with self.assertRaisesRegex(GenerationError,"unavailable"):
                 model.draft(PROFILE,{"topic":"Python"},"linkedin")

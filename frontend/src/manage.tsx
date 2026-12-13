@@ -224,7 +224,7 @@ export function Accounts({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>
 // Standard Comfy-Org file names for each open image model family; owners can override them.
 const IMAGE_DEFAULTS:Record<AISettings['image_family'],Pick<AISettings,'image_model'|'image_text_encoder'|'image_vae'|'steps'>>={
   qwen_image:{image_model:'qwen_image_2512_fp8_e4m3fn.safetensors',image_text_encoder:'',image_vae:'',steps:20},
-  z_image:{image_model:'z_image_turbo_bf16.safetensors',image_text_encoder:'',image_vae:'',steps:8},
+  z_image:{image_model:'z_image_turbo_int8_convrot.safetensors',image_text_encoder:'',image_vae:'',steps:8},
   sdxl:{image_model:'sd_xl_base_1.0.safetensors',image_text_encoder:'',image_vae:'',steps:18},
 };
 
@@ -275,7 +275,7 @@ export function AI({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>}) {
         {cfg.image_mode==='claude'&&<>{cfg.text_engine!=='claude'&&input('claude_model','Claude model (sonnet, opus, haiku)')}{input('image_timeout','Artwork timeout (seconds)','number',30,1800)}</>}
         {cfg.image_mode==='comfyui'&&<><label>Image model family<select value={cfg.image_family} disabled={locked} onChange={e=>{const family=e.target.value as AISettings['image_family'];
           setCfg({...cfg,image_family:family,...IMAGE_DEFAULTS[family]});}}>
-          <option value="qwen_image">Qwen-Image (best quality)</option><option value="z_image">Z-Image Turbo (fast)</option><option value="sdxl">SDXL (older, small GPUs)</option></select></label>
+          <option value="qwen_image">Qwen-Image (best quality)</option><option value="z_image">Z-Image Turbo (runs on 4 GB GPUs)</option><option value="sdxl">SDXL (older)</option></select></label>
         {input('image_url','ComfyUI endpoint')}{choice('image_model',cfg.image_family==='sdxl'?'Checkpoint filename':'Diffusion model filename',installed.image,'Files in ComfyUI')}
         {cfg.image_family!=='sdxl'&&<><label>Text encoder filename<input value={cfg.image_text_encoder} placeholder="Standard file for this family" disabled={locked} onChange={e=>setCfg({...cfg,image_text_encoder:e.target.value})}/></label>
           <label>VAE filename<input value={cfg.image_vae} placeholder="Standard file for this family" disabled={locked} onChange={e=>setCfg({...cfg,image_vae:e.target.value})}/></label></>}{input('steps','Sampling steps','number',4,60)}{input('reference_strength','Reference strength','number',.10,.65,.01)}{input('image_timeout','Artwork timeout (seconds)','number',30,1800)}</>}

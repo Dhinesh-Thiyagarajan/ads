@@ -80,6 +80,16 @@ def sync_comments(business_id, cfg):
     return added
 
 
+def clip(text, limit):
+    """Shorten to the platform limit at a word break, never mid-word."""
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit + 1]
+    cut = cut[:cut.rfind(" ")] if " " in cut else text[:limit]
+    return cut.rstrip(" ,;:-–—")
+
+
 def analyze_comments(business_id, cfg):
     with core.db() as conn:
         pending = conn.execute(
@@ -313,8 +323,12 @@ def write_ad_copy(business_id):
     error = None
     try:
         written = engine(ai_cfg).ad_copy(profile, ad_brief(post), campaign["provider"], copy.get("link", ""))
-        copy.update(primary_text=written.primary_text, headline=written.headline[:40], description=written.description[:30])
         copy["headlines"] = list(dict.fromkeys(h.strip() for h in written.headlines if 0 < len(h.strip()) <= 30))[:15]
+        # Smaller models often reuse the long poster headline; prefer one of their own short headlines over a cut one.
+        headline = written.headline.strip()
+        if len(headline) > 40 and copy["headlines"]:
+            headline = copy["headlines"][0]
+        copy.update(primary_text=written.primary_text, headline=clip(headline, 40), description=clip(written.description, 30))
         copy["descriptions"] = list(dict.fromkeys(d.strip() for d in written.descriptions if 0 < len(d.strip()) <= 90))[:4]
         if not audience.get("keywords"):
             audience["keywords"] = list(dict.fromkeys(k.strip().lower() for k in written.keywords if k.strip()))[:15]

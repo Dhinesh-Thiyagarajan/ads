@@ -77,8 +77,9 @@ FAMILIES = {
     "qwen_image": {"label": "Qwen-Image", "clip_type": "qwen_image", "shift": 3.1, "cfg": 2.5, "sampler": "euler",
                    "text_encoder": "qwen_2.5_vl_7b_fp8_scaled.safetensors", "vae": "qwen_image_vae.safetensors"},
     # Z-Image (Apache 2.0); the Turbo checkpoint needs about 8 steps and no classifier-free guidance.
+    # The int8 model with the fp8 encoder (ComfyUI's own template) runs on a 4 GB GTX 1650 in about 3 minutes per image.
     "z_image": {"label": "Z-Image", "clip_type": "lumina2", "shift": 3.0, "cfg": 1.0, "sampler": "res_multistep",
-                "text_encoder": "qwen_3_4b.safetensors", "vae": "ae.safetensors"},
+                "text_encoder": "qwen_3_4b_fp8_mixed.safetensors", "vae": "ae.safetensors"},
 }
 
 
@@ -168,7 +169,9 @@ class ComfyUI:
             "12":{"class_type":"VAELoader","inputs":{"vae_name":cfg.image_vae or family["vae"]}},
             "13":{"class_type":"ModelSamplingAuraFlow","inputs":{"model":["10",0],"shift":family["shift"]}},
             "2":{"class_type":"CLIPTextEncode","inputs":{"clip":["11",0],"text":prompt}},
-            "3":{"class_type":"CLIPTextEncode","inputs":{"clip":["11",0],"text":"text, words, logo, watermark, border, blurry, distorted"}},
+            # Without guidance (cfg 1, Z-Image Turbo) the negative prompt is ignored, so skip encoding it, as ComfyUI's template does.
+            "3":({"class_type":"ConditioningZeroOut","inputs":{"conditioning":["2",0]}} if family["cfg"] <= 1 else
+                 {"class_type":"CLIPTextEncode","inputs":{"clip":["11",0],"text":"text, words, logo, watermark, border, blurry, distorted"}}),
             "4":{"class_type":"EmptySD3LatentImage","inputs":{"width":size(width),"height":size(height),"batch_size":1}},
             "5":{"class_type":"KSampler","inputs":{"seed":seed if seed is not None else secrets.randbits(48),"steps":cfg.steps,
                  "cfg":family["cfg"],"sampler_name":family["sampler"],"scheduler":"simple","denoise":1,"model":["13",0],

@@ -9,7 +9,7 @@ import httpx
 from psycopg.types.json import Jsonb
 
 from . import core, creative as design, growth, media, social
-from .ai import GenerationError, engine, fingerprint, next_run, similar_topics, slots
+from .ai import GenerationError, Ollama, engine, fingerprint, next_run, similar_topics, slots
 from .schemas import AIConfig
 from .workflow import snapshot
 
@@ -57,6 +57,8 @@ def render(brand, creative):
         assets = [media.decode_image(media.media_file(conn,brand["business_id"],identifier).read_bytes())
                   if identifier else None for identifier in (brand["logo_id"],brand["reference_id"])]
     logo, reference = assets
+    if cfg.image_mode == "comfyui" and cfg.text_engine == "ollama":
+        Ollama(cfg).release()  # free the GPU for the image model
     creative["direction"] = design.choose_direction(brand["details"],creative["topic"],creative.get("direction"))
     artwork = reference
     if cfg.image_mode in {"comfyui","claude"}:

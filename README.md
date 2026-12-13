@@ -59,7 +59,19 @@ Every business picks its engines in **AI settings**; `.env` sets the defaults.
 | **Text**: plans, captions, replies, ad copy, insights | Ollama with `qwen3.5:4b` (about 3.3 GB) | `Qwen/Qwen3.8-27B` via vLLM or SGLang (FP8 about 31 GB, one 48 GB GPU) |
 | **Images**: poster artwork | ComfyUI with SDXL 1.0 (6.94 GB), or an uploaded reference image | ComfyUI with Qwen-Image-2512 (about 30 GB with encoder and VAE) |
 
-The Qwen models are Apache 2.0, and SDXL is CreativeML Open RAIL++-M. Each company can be given its own small fine-tuned adapter (LoRA) on top of the shared base model, trained only on that company's own posts and results.
+**Tested on a laptop** (GTX 1650 with 4 GB of GPU memory, 16 GB RAM, Windows 11): `qwen3.5:9b` for text with `OLLAMA_NUM_GPU=24`, and **Z-Image Turbo** (int8 model with the fp8 text encoder, about 12 GB on disk) for images. Z-Image looked far better than SDXL and was faster too. On this machine:
+
+| Job | Time |
+|---|---|
+| 1 post | about 6 minutes |
+| 3 posts | about 11 minutes |
+| 11 posts over 30 days | about 40 minutes (about 14 minutes writing, then about 2 minutes per image) |
+| Regenerate one image | about 3 minutes |
+| Sort and answer 5 comments | about 1 minute (the first call after a reboot is slower while the model loads) |
+
+`qwen3.5:4b` is about twice as fast, but in testing it changed facts (a testimonial grade, an invented exam date), so use the 9B for client work. The text model is unloaded from the GPU before images are drawn, so both fit on a 4 GB card.
+
+The Qwen models are Apache 2.0, Z-Image is Apache 2.0, and SDXL is CreativeML Open RAIL++-M. Each company can be given its own small fine-tuned adapter (LoRA) on top of the shared base model, trained only on that company's own posts and results.
 
 A `claude` engine also exists for the developer's own experiments on a personal Claude plan. It is labelled *personal testing only* and must not be used for client work.
 
@@ -97,7 +109,8 @@ Details, file names and server commands: **[docs/models.md](docs/models.md)**.
 - **Google Chrome** or Playwright Chromium, to render poster text
 - **Ollama** for local text generation (optional if you use a model server)
 - **ComfyUI** for AI images (optional; installed by `setup.sh --with-images`)
-- Disk space: about 1 GB for the app and its dependencies, plus 3.3 GB for the local text model and 7 GB for SDXL
+- Disk space: about 1 GB for the app and its dependencies, plus 3.3 GB (`qwen3.5:4b`) or about 6.6 GB (`qwen3.5:9b`) for the local text model, and 7 GB for SDXL or about 12 GB for Z-Image Turbo
+- GPU: any NVIDIA card with 4 GB or more works with Z-Image Turbo; without a GPU, use an uploaded reference image as artwork
 
 ## Install and run
 
@@ -141,6 +154,10 @@ Start the API and the four workers, each in its own terminal:
 .venv\Scripts\python -m backend.workers growth
 ```
 
+For AI images, install ComfyUI in its own virtual environment inside the project (for example `.local/ComfyUI` with `.local/comfy-venv`), install PyTorch with CUDA from `https://download.pytorch.org/whl/cu130` (plain `pip` picks a CPU-only build), put the Z-Image files listed in [docs/models.md](docs/models.md) in its model folders, and start it with `python main.py --listen 127.0.0.1 --port 8188`. Then set `COMFYUI_FAMILY=z_image` and `COMFYUI_MODEL=z_image_turbo_int8_convrot.safetensors` in `.env`, or pick **Z-Image Turbo** in **AI settings**.
+
+After a reboot, start Docker Desktop (then `docker start` the database container), the Ollama app, ComfyUI, the API and the four workers again.
+
 Open **http://127.0.0.1:4173**. If you have no GPU for images, choose **Use uploaded reference as artwork** in **AI settings** and upload a picture in **Business profile → Reference image**.
 
 ### Manual setup with an existing database
@@ -168,6 +185,7 @@ All settings live in `.env`; [.env.example](.env.example) lists every option wit
 | `ALLOW_REGISTRATION` | Set to `false` to stop new sign-ups. |
 | `TEXT_ENGINE` | `ollama`, `server` or `claude` (personal testing only). |
 | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | Local text model. |
+| `OLLAMA_NUM_GPU` | Optional. How many model layers Ollama puts on the GPU. Leave empty to let Ollama decide; `24` is fastest and stable for `qwen3.5:9b` on a 4 GB card. |
 | `MODEL_SERVER_BASE_URL`, `MODEL_SERVER_MODEL`, `MODEL_SERVER_API_KEY` | OpenAI-compatible open-model server for production. |
 | `IMAGE_ENGINE` | `comfyui`, `template` (uploaded reference image) or `claude` (personal testing only). |
 | `COMFYUI_BASE_URL`, `COMFYUI_FAMILY`, `COMFYUI_MODEL` | Image service, model family (`sdxl`, `qwen_image`, `z_image`) and model file. |
@@ -200,7 +218,7 @@ To try everything first without real accounts, set `SANDBOX_MODE=true`, connect 
 ## Tests
 
 ```sh
-# Backend: 37 tests, run in a temporary PostgreSQL schema and never touching your data
+# Backend: 38 tests, run in a temporary PostgreSQL schema and never touching your data
 python -m unittest backend.tests.test_platform backend.tests.test_growth backend.tests.test_models
 
 # Frontend type-check and production build
@@ -240,7 +258,7 @@ docs/                Model, social and ads setup guides
 
 ## Project status
 
-**Working and tested:** account and business setup, content planning and generation, posters, the approval queue and editor, the calendar, comment sorting and replies, ad campaigns with caps and approval, analytics, insights and learning. All of these run end to end in sandbox mode with local open models.
+**Working and tested:** account and business setup, content planning and generation, posters, the approval queue and editor, the calendar, comment sorting and replies, ad campaigns with caps and approval, analytics, insights and learning. All of these run end to end in sandbox mode with local open models, and were checked in Chrome with a demo tuition academy on a 4 GB laptop GPU (posts and posters, test comments, a sandbox Meta ad from draft to live).
 
 **Built but not yet tried against the live platforms:** publishing to Facebook, Instagram and LinkedIn, account sign-in (OAuth), pulling real comments and metrics, and real Meta and Google ad campaigns. They pass tests against simulated platform responses, but expect some fixes on the first real run.
 

@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 import shutil
@@ -14,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from .core import CATEGORIES, utcnow
 from .schemas import CreativeDirection, Platform
 
+
+log = logging.getLogger("postroom.ai")
 
 class GenerationError(RuntimeError):
     pass
@@ -44,6 +47,17 @@ class Copy(Structured):
     call_to_action: str = Field(min_length=3,max_length=100)
     direction: CreativeDirection | None = None
     supporting_text: str = Field(default="",max_length=180)
+
+    @field_validator("supporting_text","image_prompt",mode="before")
+    @classmethod
+    def fit(cls, value, info):
+        """Larger models pack in extra facts; trim at a sentence (or word) break instead of rejecting the post."""
+        limit = cls.model_fields[info.field_name].metadata[-1].max_length
+        if not isinstance(value,str) or len(value) <= limit:
+            return value
+        cut = value[:limit]
+        end = max(cut.rfind(". "),cut.rfind("; "))
+        return cut[:end + 1].rstrip(" ;") if end > limit // 3 else cut[:cut.rfind(" ")].rstrip(" ,;")
 
     @field_validator("hashtags")
     @classmethod
@@ -246,6 +260,27 @@ class ModelServer(Writer):
 
 
 class Ollama(Writer):
+    # Keep the model loaded between the requests of one job: reloading a 9B model takes about 90 seconds.
+    # The worker calls release() before images, so ComfyUI still gets the whole GPU.
+    KEEP_ALIVE = "5m"
+
+    def options(self, attempt, task, schema):
+        options = {"temperature":self.config.temperature if attempt == 0 else .35,
+                   "num_ctx":8192 if len(task) > 7000 else 4096,"num_predict":1400 if schema is Copy else 2400}
+        # Layers to place on the GPU. Ollama's own estimate can be poor on small cards (3 of 33 layers of a 9B
+        # model on a 4 GB GTX 1650, and sometimes a CUDA crash); 24 there is about 2.5 times faster.
+        layers = os.getenv("OLLAMA_NUM_GPU", "").strip()
+        if layers.isdecimal():
+            options["num_gpu"] = int(layers)
+        return options
+
+    def release(self):
+        try:
+            httpx.post(f"{self.config.ollama_url}/api/generate",json={"model":self.config.model,"keep_alive":0},
+                       timeout=30,trust_env=False)
+        except httpx.HTTPError:
+            pass
+
     def models(self):
         try:
             reply = httpx.get(f"{self.config.ollama_url}/api/tags",timeout=6,trust_env=False)
@@ -271,16 +306,18 @@ class Ollama(Writer):
         for attempt in range(3):
             try:
                 response = httpx.post(f"{self.config.ollama_url}/api/chat", timeout=self.config.timeout,
-                    trust_env=False, json={"model":self.config.model,"stream":False,"think":False,"keep_alive":0,"format":layout if use_grammar else "json",
-                    "options":{"temperature":self.config.temperature if attempt == 0 else .35,"num_ctx":8192 if len(task) > 7000 else 4096,"num_predict":700 if schema is Copy else 2100},
+                    trust_env=False, json={"model":self.config.model,"stream":False,"think":False,"keep_alive":self.KEEP_ALIVE,
+                    "format":layout if use_grammar else "json","options":self.options(attempt,task,schema),
                     "messages":[{"role":"system","content":POLICY},
                                 {"role":"user","content":task + f"\nJSON schema: {schema_hint}" + correction}]})
                 response.raise_for_status()
                 return schema.model_validate_json(response.json()["message"]["content"])
             except ValidationError as exc:
                 fields = ", ".join(".".join(map(str, entry["loc"])) or "JSON" for entry in exc.errors()[:6])
+                log.warning("Ollama %s attempt %s: invalid %s (%s)", self.config.model, attempt + 1, schema.__name__, fields)
                 correction = f"\nValidate these fields especially closely: {fields}. Respect the JSON schema sizes."
-            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+                log.warning("Ollama %s attempt %s: %s %s", self.config.model, attempt + 1, type(exc).__name__, str(exc)[:200])
                 use_grammar = False
                 correction = "\nReturn a complete, valid JSON object."
         raise GenerationError("Ollama could not return valid structured content after three attempts.")

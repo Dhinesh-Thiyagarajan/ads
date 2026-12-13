@@ -110,7 +110,7 @@ export function Comments({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>
         <small className="muted full">Registration, pricing and complaint comments always wait for your approval. Spam is hidden and never answered.</small>
       </div>}</SettingsForm></details>
     {data.sandbox&&<form className="panel padded form-stack section-gap" onSubmit={e=>{e.preventDefault();
-      void run(()=>api(root(bid)+'/comments/test','POST',test),'Test comment added. Claude sorts it within a few seconds.');setTest({...test,message:''});}}>
+      void run(()=>api(root(bid)+'/comments/test','POST',test),'Test comment added. The AI sorts it shortly; with a local model this can take a minute or two.');setTest({...test,message:''});}}>
       <h2><FlaskConical size={18}/> Try it with a test comment</h2><p className="muted">Sandbox only: test comments are sorted and answered here, never posted anywhere.</p>
       <div className="form-grid"><label>Post<select required value={test.post_id||''} onChange={e=>setTest({...test,post_id:+e.target.value})}>
         <option value="" disabled>Choose a post</option>{data.posts.map(p=><option key={p.id} value={p.id}>{p.topic} ({platformName[p.platform]})</option>)}</select></label>
@@ -193,7 +193,7 @@ function Promote({bid,data,done}:{bid:number;data:AdsData;done:()=>Promise<void>
   return <form className="panel padded form-stack section-gap" onSubmit={e=>{e.preventDefault();void run(()=>api(root(bid)+'/ads/campaigns','POST',{
     post_id:form.post_id,ad_account_id:form.ad_account_id,objective:account?.provider==='google_ads'?'search':form.objective,daily_budget:form.daily_budget,days:form.days,link:form.link,
     audience:{countries:csv(form.countries),age_min:form.age_min,age_max:form.age_max,locations:csv(form.locations),keywords:[]}}),
-    'Ad draft created. Claude is writing the ad copy; it appears below for approval.');}}>
+    'Ad draft created. The AI is writing the ad copy; it appears below for approval.');}}>
     <h2>Promote a post</h2>
     <div className="form-grid">
       <label>Post<select required value={form.post_id||''} onChange={e=>setForm({...form,post_id:+e.target.value})}><option value="" disabled>Choose a post</option>

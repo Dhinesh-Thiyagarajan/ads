@@ -91,9 +91,11 @@ class ImageFamilyTests(unittest.TestCase):
         self.assertEqual(graph["5"]["inputs"]["steps"], 20)
 
     def test_z_image_workflow_and_overrides(self):
-        graph = self.graph("z_image", image_model="z_image_turbo_bf16.safetensors", steps=8,
-                           image_text_encoder="qwen_3_4b_fp8_mixed.safetensors")
+        graph = self.graph("z_image", image_model="z_image_turbo_int8_convrot.safetensors", steps=8)
         self.assertEqual(graph["11"]["inputs"], {"clip_name": "qwen_3_4b_fp8_mixed.safetensors", "type": "lumina2"})
+        self.assertEqual(graph["3"]["class_type"], "ConditioningZeroOut")  # no guidance, so no negative prompt
+        override = self.graph("z_image", image_text_encoder="qwen_3_4b.safetensors")
+        self.assertEqual(override["11"]["inputs"]["clip_name"], "qwen_3_4b.safetensors")
         self.assertEqual(graph["12"]["inputs"]["vae_name"], "ae.safetensors")
         self.assertEqual(graph["5"]["inputs"]["cfg"], 1.0)
 
