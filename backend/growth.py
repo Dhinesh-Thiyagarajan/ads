@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
-from . import ads, core, media, social
+from . import ads, core, media, quality, social
 from .ai import GenerationError, engine
 from .schemas import AIConfig, GrowthSettings
 
@@ -184,8 +184,13 @@ def analyze_comments(business_id, cfg):
                              ("Not classified. Review manually.", comment["id"]))
                 continue
             status, auto = "awaiting_approval", False
+            summary = result.summary
+            # A reply that goes out with nobody checking it must pass every check, whatever the model thought.
+            held = quality.reply_issues(profile, result.reply) if result.reply.strip() else []
             if result.category == "spam":
                 status = "hidden"
+            elif held:
+                summary = f"{result.summary} Held for you: {held[0]['message']}".strip()
             # A warm thank-you needs no business facts, so praise doesn't have to be marked answerable.
             elif (cfg.auto_reply and result.category in cfg.auto_reply_categories
                   and (result.answerable or (result.category == "praise" and result.sentiment == "positive"))
@@ -196,7 +201,7 @@ def analyze_comments(business_id, cfg):
             conn.execute(
                 """UPDATE comments SET category=%s,sentiment=%s,confidence=%s,summary=%s,reply=%s,status=%s,auto_replied=%s
                    WHERE id=%s AND status='new'""",
-                (result.category, result.sentiment, result.confidence, result.summary, result.reply.strip(),
+                (result.category, result.sentiment, result.confidence, summary, result.reply.strip(),
                  status, auto, comment["id"]))
             if status != "awaiting_approval":
                 continue
@@ -414,6 +419,17 @@ def performance(conn, business_id, mature_only=False):
         for item in group:
             item["score"] = round(item["engagement"] / max(base, 1), 2)
     return sorted(scored, key=lambda item: (item["score"], item["engagement"]), reverse=True)
+
+
+def examples(conn, business_id, limit=6):
+    """The best performing published posts (the app's or imported), as voice samples for new drafts.
+    Only once there are enough scored posts for "best" to mean something, and only posts above typical."""
+    ranked = performance(conn, business_id, mature_only=True)
+    if len(ranked) < MIN_LEARNING_POSTS:
+        return []
+    return [{"platform": item["platform"], "category": item["category"], "caption": item["caption"],
+             "headline": (item["creative"] or {}).get("headline", "")}
+            for item in ranked[:limit] if item["score"] >= 1 and item["caption"].strip()]
 
 
 def learning_brief(conn, item, zone):

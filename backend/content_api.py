@@ -95,9 +95,14 @@ def cancel_job(bid: int, jid: int, request: Request):
         _, actor = core.tenant(conn, request, bid)
         job = conn.execute(
             """UPDATE generation_jobs SET state='cancelled',error='Cancelled.' WHERE id=%s AND business_id=%s
-               AND state IN ('queued','running') RETURNING id,post_id,revision""", (jid, bid)).fetchone()
+               AND state IN ('queued','running','drawing') RETURNING id,post_id,revision""", (jid, bid)).fetchone()
         if not job:
             raise HTTPException(409, "This generation has already finished.")
+        # Drafts already written keep their text and wait for a picture to be uploaded or regenerated.
+        conn.execute("""UPDATE posts SET status='awaiting_approval',
+                        creative=(creative - 'needs_art' - 'art_attempts') || '{"image_error":"Cancelled before the picture was made."}'
+                        WHERE job_id=%s AND business_id=%s AND status='generating' AND creative ? 'needs_art'
+                        AND id IS DISTINCT FROM %s""", (jid, bid, job["post_id"]))
         if job["post_id"]:
             conn.execute("""UPDATE posts SET status='awaiting_approval',error='Regeneration was cancelled.'
                             WHERE id=%s AND revision=%s AND status='generating'""", (job["post_id"], job["revision"]))

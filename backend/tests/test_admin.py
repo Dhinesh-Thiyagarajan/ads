@@ -237,7 +237,7 @@ class AdminTests(unittest.TestCase):
         with (patch.object(Writer, "strategy", return_value=strategy) as plan, patch.object(Writer, "draft", return_value=copy) as draft,
               patch.object(design, "generate_art", return_value=Image.new("RGB", (512, 384), "#d1bf9e")),
               patch.object(media.ComfyUI, "release")):
-            self.assertTrue(workers.generate_once())
+            self.assertTrue(workers.run_until_idle())
         self.assertEqual(plan.call_args.kwargs["experiments"], 1)
         guided = [call.kwargs["guidance"] for call in draft.call_args_list]
         self.assertEqual(guided.count(""), 1)

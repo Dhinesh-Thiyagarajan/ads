@@ -1,6 +1,6 @@
 import {ArrowDownRight, ArrowRight, CalendarClock, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Circle, CircleAlert, Clock3, FileText, MessageCircle, Square, WandSparkles, X} from 'lucide-react';
 import {useMemo,useState} from 'react';
-import {api, canManage, dateInput, errorMessage, platformName, root, statusName, timeLabel, zonedISO, type Post, type Snapshot, type Status} from './data';
+import {ACTIVE_JOB, api, canManage, problems, dateInput, errorMessage, platformName, root, statusName, timeLabel, zonedISO, type Post, type Snapshot, type Status} from './data';
 import {Checks, Creative, Empty, PageTitle, PlatformIcon, PlatformLabel, StatusPill} from './common';
 
 type View = (page:string)=>void;
@@ -19,7 +19,7 @@ export function Overview({snap,go,open,plan,refresh}:{snap:Snapshot;go:View;open
   const upcoming = [...posts].filter(post => post.scheduled_at && post.scheduled_at>now && !['rejected','published','failed'].includes(post.status))
     .sort((a,b)=>a.scheduled_at!.localeCompare(b.scheduled_at!)).slice(0,4);
   const late = posts.filter(isLate);
-  const running = jobs.find(job=>job.mode==='plan' && ['queued','running'].includes(job.state));
+  const running = jobs.find(job=>job.mode==='plan' && ACTIVE_JOB.includes(job.state));
   const active = !!running;
   const [stopping,setStopping] = useState(false);
   async function stop() {
@@ -116,7 +116,7 @@ export function Review({snap,open,refresh,toast}:{snap:Snapshot;open:(post:Post)
   const known = new Set(snap.posts.map(p=>p.id));
   const posts = tab==='all' ? [...snap.posts,...older.filter(p=>!known.has(p.id))] : snap.posts;
   const filtered = posts.filter(p=>(tab==='all' || states[tab].includes(p.status)) && (channel==='any'||p.platform===channel));
-  const decidable = filtered.filter(p=>['awaiting_approval','draft'].includes(p.status));
+  const decidable = filtered.filter(p=>['awaiting_approval','draft'].includes(p.status) && !problems(p).length);
   const chosen = decidable.filter(p=>selected.has(p.id));
   async function run(task:()=>Promise<string>) {
     setBusy(true);setError('');
@@ -170,7 +170,9 @@ export function Review({snap,open,refresh,toast}:{snap:Snapshot;open:(post:Post)
       <Checks checks={post.creative.checks} compact/>
       {post.error && <p className="error">{post.error}</p>}<small className={isLate(post)?'late':''}><CalendarClock size={15}/>{timeLabel(post.scheduled_at,snap.business.timezone)}{isLate(post)&&' · time passed, pick a new one'}</small>
       {rejecting===post.id ? <RejectReason busy={busy} submit={reason=>decide(post,'reject',reason)} cancel={()=>setRejecting(null)}/> :
-      <div className="actions">{states.pending.includes(post.status) && post.status!=='generating' ?
+      <div className="actions">{states.pending.includes(post.status) && post.status!=='generating' && problems(post).length ?
+        <button className="primary" onClick={()=>open(post)}>Open to fix</button>
+        : states.pending.includes(post.status) && post.status!=='generating' ?
         <><button className="primary" disabled={busy} onClick={()=>decide(post,'approve')}><CheckCircle2 size={16}/> {post.account_id && post.scheduled_at ? 'Approve & schedule' : 'Approve'}</button>
         <button className="button" disabled={busy} onClick={()=>setRejecting(post.id)}>Reject</button></>
         : <button className="button" onClick={()=>open(post)}>Open post</button>}</div>}</div></article>)}</div>

@@ -244,7 +244,7 @@ class DatabaseTests(unittest.TestCase):
         artwork = Image.new("RGB",(512,384),"#d1bf9e")
         with (patch.object(Writer,"strategy",return_value=strategy),patch.object(Writer,"draft",return_value=copy),
               patch.object(design,"generate_art",return_value=artwork),patch.object(media.ComfyUI,"release")):
-            self.assertTrue(workers.generate_once())
+            self.assertTrue(workers.run_until_idle())
         snap = self.client.get(self.path).json()
         self.assertEqual(snap["posts"][0]["status"],"awaiting_approval")
         self.assertEqual(snap["posts"][0]["hashtags"],["#Python"])
@@ -259,13 +259,13 @@ class DatabaseTests(unittest.TestCase):
         with core.db() as conn:
             conn.execute("UPDATE generation_jobs SET state='running' WHERE business_id=%s AND mode='image'",(self.bid,))
         with patch.object(design,"generate_art",return_value=artwork),patch.object(media.ComfyUI,"release"):
-            self.assertTrue(workers.generate_once())
+            self.assertTrue(workers.run_until_idle())
         item = self.client.get(path).json()
         self.assertEqual(item["revision"],2)
         self.assertEqual(item["status"],"awaiting_approval")
         self.assertEqual(self.client.post(path+"/regenerate/caption",json={"revision":2}).status_code,202)
         with patch.object(Writer,"draft",return_value=copy.model_copy(update={"caption":"A different Python exercise for your next practice session."})):
-            self.assertTrue(workers.generate_once())
+            self.assertTrue(workers.run_until_idle())
         self.assertIn("different Python exercise",self.client.get(path).json()["caption"])
 
 

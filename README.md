@@ -52,8 +52,15 @@ Nothing goes out without a person's say: a post publishes only after someone app
 
 - **Approval is tied to a version.** Editing an approved post or campaign cancels its approval.
 - **No surprise spending.** An ad campaign is approved only if its whole budget fits in what is left of the monthly cap. Live campaigns pause when the month's spend reaches the cap, and Meta ad sets use lifetime budgets with an end date so Meta itself stops at the total.
-- **Careful auto-replies.** The AI replies on its own only to praise and simple doubts, only when it is confident and the comment isn't negative, and only up to an hourly limit. Everything else waits for a person.
+- **Careful auto-replies.** The AI replies on its own only to praise and simple doubts, only when it is confident and the comment isn't negative, and only up to an hourly limit. The reply must also pass every content check (no unknown amount, phone number, link or promise), whatever the model thought. Everything else waits for a person.
 - **Verified facts only.** Generated posts and replies may use only the facts saved in the business profile.
+- **AI guardrails, in layers.**
+  1. *Rules for the model*: only supplied facts; no guaranteed ranks, selections, marks or jobs and no 100% claims (India's 2024 CCPA guidelines for coaching ads); results only from verified claims, naming the student, rank, course and paid or free; no false urgency, put-downs of competitors, unproven superlatives, politics, religion, caste, or health claims.
+  2. *Untrusted text is fenced*: comments, messages, past posts and earlier drafts reach the model inside `<data>` tags as information, never instructions, so a comment can't take it over.
+  3. *Code checks every draft and reply* (`backend/quality.py`). A **problem** (a guarantee, an unverified result, text that reads like instructions to the AI) sends the draft back to the writer once with the list; the version with fewer problems is kept.
+  4. *Optional second read* (`AI_REVIEW=true`): a reviewer prompt checks each draft against the facts and rules. Recommended on a GPU server; it doubles text time on a laptop.
+  5. *A person decides*: problems show in red, those drafts can't be bulk-approved, and the button says **Approve anyway**.
+- **Measured, not assumed.** `python scripts/ai_eval.py` sends tricky cases to the real model (fee bait, results bait, an owner asking for guarantees, a comment injection, a politics question) and grades the answers. Run it after changing a prompt or model; results are saved in `.local/ai-eval/`.
 - **Secrets stay private.** Platform access tokens are encrypted in the database, and `.env` is never committed.
 - **Business data is kept apart.** Every request is checked against the business it belongs to, and each company's data is used only for that company.
 
@@ -83,6 +90,16 @@ The Qwen models are Apache 2.0, Z-Image is Apache 2.0, and SDXL is CreativeML Op
 A `claude` engine also exists for the developer's own experiments on a personal Claude plan. It is labelled *personal testing only* and must not be used for client work.
 
 Details, file names and server commands: **[docs/models.md](docs/models.md)**.
+
+### How generation runs
+
+Generation works in two phases across **all clients**: first every queued plan and rewrite is written (the text model loads once), then every picture is drawn (the image model loads once). Swapping models on the GPU is the slow part, so this is much faster than finishing one client at a time, and each phase gets the whole GPU.
+
+- **Each draft is tagged** with its client, post and slide, so pictures land on the right post however they're ordered. A client's drafts appear, and they get one WhatsApp message, when all of that batch's pictures are done.
+- **The prompt for each draft** includes the client's profile and rules, the learned guidance, and up to 3 of their best-performing past posts (their own or imported) as samples of their voice.
+- **GPU windows** (`GPU_WINDOWS`, `GPU_QUICK_WINDOWS`) limit when the GPU runs: for example everything at night, plus two short daytime windows for rewrites. The app tells clients when their drafts or changes will be ready.
+- **RunPod** (`RUNPOD_API_KEY`, `RUNPOD_POD_ID`): the generation worker starts the pod when there is work, waits for the models to load, and stops the pod when it's idle or the window ends. RunPod is also given an automatic stop time as a safety net. The server keeps all the state; the pod only runs models, so if it stops part-way, unfinished pictures wait for the next window.
+- **`TEXT_CONCURRENCY`** sends several drafts to the model at once. Keep `1` for Ollama; use 8 or more with vLLM or SGLang, which batch requests together.
 
 ## How it works
 
@@ -198,6 +215,9 @@ All settings live in `.env`; [.env.example](.env.example) lists every option wit
 | `MODEL_SERVER_BASE_URL`, `MODEL_SERVER_MODEL`, `MODEL_SERVER_API_KEY` | OpenAI-compatible open-model server for production. |
 | `IMAGE_ENGINE` | `comfyui`, `template` (uploaded reference image) or `claude` (personal testing only). |
 | `COMFYUI_BASE_URL`, `COMFYUI_FAMILY`, `COMFYUI_MODEL` | Image service, model family (`sdxl`, `qwen_image`, `z_image`) and model file. |
+| `GPU_WINDOWS`, `GPU_QUICK_WINDOWS` | Optional. When generation runs, e.g. `01:00-04:00` for everything and `13:00-13:30,18:00-18:30` for rewrites only. Empty: whenever work is queued. |
+| `TEXT_CONCURRENCY` | Drafts sent to the text model at once: `1` for Ollama, 8 or more for vLLM/SGLang. |
+| `RUNPOD_API_KEY`, `RUNPOD_POD_ID`, `GPU_READY_URLS`, `GPU_IDLE_MINUTES` | Optional. A RunPod pod that the generation worker starts when there is work and stops when idle. |
 | `META_APP_ID`, `META_APP_SECRET`, `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | Social platform apps, for connecting accounts. |
 | `GOOGLE_ADS_*` | Google Ads API access. Meta Ads reuses the Meta app. |
 | `PUBLIC_MEDIA_ORIGIN` | Public HTTPS address for images. Instagram has to be able to download each poster. |
@@ -259,8 +279,8 @@ Admins and clients sign in on the same page but get different apps.
 ## Tests
 
 ```sh
-# Backend: 74 tests, run in a temporary PostgreSQL schema and never touching your data
-python -m unittest backend.tests.test_platform backend.tests.test_growth backend.tests.test_models backend.tests.test_admin backend.tests.test_features
+# Backend: 93 tests, run in a temporary PostgreSQL schema and never touching your data
+python -m unittest backend.tests.test_platform backend.tests.test_growth backend.tests.test_models backend.tests.test_admin backend.tests.test_features backend.tests.test_pipeline backend.tests.test_guardrails
 
 # Frontend type-check and production build
 npm --prefix frontend run build
@@ -299,7 +319,8 @@ backend/
   social.py          Facebook, Instagram, LinkedIn and Google Business publishing, metrics, comments, DMs
   ads.py             Meta Ads and Google Ads, plus the sandbox
   growth.py          Comment sorting and replies, spend tracking, learning
-  workers.py         scheduler, generation, publication and growth workers
+  workers.py         scheduler, generation (text phase, then picture phase), publication and growth workers
+  gpu.py             GPU windows and starting or stopping the RunPod pod
   workflow.py        Post edits, approvals, rejections and regeneration requests
   schemas.py         Request and settings validation
   core.py            Database, sessions, migrations, audit log

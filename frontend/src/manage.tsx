@@ -1,6 +1,6 @@
 import {ArrowLeft, ArrowRight, Check, ChevronRight, CircleAlert, Download, ExternalLink, ImagePlus, Images, Layers, Mail, MessageCircle, Phone, RefreshCw, ShieldCheck, Trash2, Upload, WandSparkles} from 'lucide-react';
 import {useEffect,useState,type FormEvent,type ReactNode} from 'react';
-import {allPlatforms,api,blankProfile,captionLimit,creativeDirections,dateInput,errorMessage,maxImages,media,platformName,posterSize,root,timeLabel,zonedISO,type AISettings,type Account,type Business,type CreativeDirection,type Post,type Profile,type Snapshot,type User,canManage,packName,packSections,sectionName,type Section,type Support} from './data';
+import {allPlatforms,api,blankProfile,captionLimit,creativeDirections,dateInput,errorMessage,maxImages,media,platformName,posterSize,problems,root,timeLabel,zonedISO,type AISettings,type Account,type Business,type CreativeDirection,type Post,type Profile,type Snapshot,type User,canManage,packName,packSections,sectionName,type Section,type Support} from './data';
 import {CopyLink} from './common';
 import {APP_NAME,Checks,Empty,PageTitle,PlatformLabel,StatusPill} from './common';
 import {RejectReason,isLate} from './overview';
@@ -185,7 +185,7 @@ export function Editor({initial,snap,close,refresh}:{initial:Post;snap:Snapshot;
     <Feedback error={error||post.error||''} success={success}/>
     {!locked&&<><div className="actions">
       <button className={dirty?'primary':'button'} disabled={busy||!dirty}>Save changes</button>
-      {post.status!=='rejected'&&!rejecting&&<><button type="button" className={dirty?'button':'primary'} disabled={busy||dirty} title={dirty?'Save your changes first':undefined} onClick={()=>decision('approve')}><Check size={16}/>{post.account_id&&post.scheduled_at?' Approve & schedule':' Approve'}</button>
+      {post.status!=='rejected'&&!rejecting&&<><button type="button" className={dirty||problems(post).length?'button':'primary'} disabled={busy||dirty} title={dirty?'Save your changes first':problems(post).length?'This draft breaks a rule shown above. Edit it, or approve if you are sure it is right.':undefined} onClick={()=>decision('approve')}><Check size={16}/>{problems(post).length?' Approve anyway':post.account_id&&post.scheduled_at?' Approve & schedule':' Approve'}</button>
         <button type="button" className="button" disabled={busy||dirty} onClick={()=>setRejecting(true)}>Reject</button></>}</div>
       {rejecting&&<RejectReason busy={busy} submit={reason=>decision('reject',reason)} cancel={()=>setRejecting(false)}/>}
       <div className="rewrite-box"><label>Ask for changes<textarea rows={2} maxLength={500} value={changes} placeholder="For example: shorter, mention the weekend batch, friendlier tone"

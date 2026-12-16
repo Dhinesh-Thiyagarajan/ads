@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 
-from . import admin_api, ads, content_api, core, growth_api, media, social, totp, whatsapp, workflow
+from . import admin_api, ads, content_api, core, gpu, growth_api, media, social, totp, whatsapp, workflow
 from .ai import Claude, GenerationError, engine, next_run
 from .schemas import AIConfig, Choice, Decision, LinkToken, Login, Member, Plan, PostEdit, Profile, Regenerate, Register, Sections, Settings, SetupPassword, TwoFactorCode
 
@@ -388,7 +388,8 @@ def business(bid: int,request: Request):
         return {"badges":badges,"sandbox":ads.sandbox_enabled(),"business":row,"profile":profile,"ai":ai,"counts":{x["status"]:x["count"] for x in states},
                 "posts":posts,"notifications":notices,"jobs":jobs,"accounts":safe_accounts(conn,bid),
                 "providers":providers,"public_media_configured":bool(core.MEDIA_ORIGIN),
-                "messaging":social.messaging_enabled(),"whatsapp_configured":whatsapp.configured()}
+                "messaging":social.messaging_enabled(),"whatsapp_configured":whatsapp.configured(),
+                "gpu":{"plans_ready_by":gpu.ready_by("plan"),"rewrites_ready_by":gpu.ready_by("rewrite")}}
 
 
 @app.put("/api/businesses/{bid}/profile")

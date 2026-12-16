@@ -15,6 +15,8 @@
 .checks li{display:flex;gap:7px;align-items:flex-start;font-size:.85rem;color:var(--amber-ink)}
 .checks li svg{flex:none;margin-top:2px}
 .checks li.info{color:var(--muted)}
+.checks li.problem{color:var(--danger);font-weight:600}
+.check-badge.problem{background:var(--danger-surface);color:var(--danger)}
 .reject-box,.rewrite-box{display:grid;gap:8px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--paper)}
 .rewrite-box label{display:grid;gap:6px}
 .chips{display:flex;flex-wrap:wrap;gap:6px}

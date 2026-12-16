@@ -44,7 +44,7 @@ class FeatureTests(unittest.TestCase):
         base.DatabaseTests.setUp(self)
         # Jobs left by earlier tests would otherwise take their fair turn first.
         with core.db() as conn:
-            conn.execute("UPDATE generation_jobs SET state='cancelled' WHERE state IN ('queued','running')")
+            conn.execute("UPDATE generation_jobs SET state='cancelled' WHERE state IN ('queued','running','drawing')")
 
     def waiting(self, count=2, platform="linkedin"):
         """Drafts waiting for approval, as (id, revision)."""
@@ -184,7 +184,7 @@ class FeatureTests(unittest.TestCase):
         queued = self.client.post(path + "/regenerate/caption", json={"revision": 2, "instructions": "Mention the weekend batch"})
         self.assertEqual(queued.status_code, 202, queued.text)
         with patch.object(Writer, "draft", return_value=COPY) as draft:
-            self.assertTrue(workers.generate_once())
+            self.assertTrue(workers.run_until_idle())
         self.assertEqual(draft.call_args.kwargs["instructions"], "Mention the weekend batch")
         self.assertEqual(draft.call_args.kwargs["previous"]["caption"], "Practice Python daily.")
         with core.db() as conn:
@@ -269,7 +269,7 @@ class FeatureTests(unittest.TestCase):
                                                          Slide(headline="Review your mistakes")])
         with patch.object(Writer, "strategy", return_value=strategy), patch.object(Writer, "draft", return_value=carousel) as draft, \
              patch.object(design, "generate_art", return_value=ART) as art, patch.object(media.ComfyUI, "release"):
-            self.assertTrue(workers.generate_once())
+            self.assertTrue(workers.run_until_idle())
         self.assertTrue(draft.call_args.kwargs["carousel"])
         self.assertEqual(art.call_count, 1)  # one artwork shared by every slide
         post = self.client.get(self.path).json()["posts"][0]
@@ -293,7 +293,7 @@ class FeatureTests(unittest.TestCase):
         with patch.object(Writer, "strategy", return_value=strategy), patch.object(Writer, "draft", return_value=COPY), \
              patch.object(design, "generate_art", side_effect=AssertionError("no AI artwork")), \
              patch.object(design, "compose", wraps=design.compose) as compose, patch.object(media.ComfyUI, "release"):
-            self.assertTrue(workers.generate_once())
+            self.assertTrue(workers.run_until_idle())
         self.assertEqual(compose.call_args.kwargs["font"], "serif")
         self.assertEqual(compose.call_args.args[1]["call_to_action"], "Call now")
         post = self.client.get(self.path).json()["posts"][0]
