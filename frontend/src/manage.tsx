@@ -1,9 +1,9 @@
 import {ArrowLeft, ArrowRight, Check, ChevronRight, CircleAlert, Download, ExternalLink, ImagePlus, Images, Layers, Mail, MessageCircle, Phone, RefreshCw, ShieldCheck, Trash2, Upload, WandSparkles} from 'lucide-react';
 import {useEffect,useState,type FormEvent,type ReactNode} from 'react';
-import {allPlatforms,api,blankProfile,creativeDirections,dateInput,errorMessage,maxImages,media,platformName,posterSize,root,timeLabel,zonedISO,type AISettings,type Account,type Business,type CreativeDirection,type Post,type Profile,type Snapshot,type User,canManage,packName,packSections,sectionName,type Section,type Support} from './data';
+import {allPlatforms,api,blankProfile,captionLimit,creativeDirections,dateInput,errorMessage,maxImages,media,platformName,posterSize,root,timeLabel,zonedISO,type AISettings,type Account,type Business,type CreativeDirection,type Post,type Profile,type Snapshot,type User,canManage,packName,packSections,sectionName,type Section,type Support} from './data';
 import {CopyLink} from './common';
 import {APP_NAME,Checks,Empty,PageTitle,PlatformLabel,StatusPill} from './common';
-import {RejectReason} from './overview';
+import {RejectReason,isLate} from './overview';
 import {LibraryPicker} from './library';
 import {TwoFactor} from './security';
 
@@ -163,12 +163,15 @@ export function Editor({initial,snap,close,refresh}:{initial:Post;snap:Snapshot;
   </section>
   <form className="form-stack" onSubmit={save}>
     <label>Topic<input value={topic} maxLength={180} onChange={e=>setTopic(e.target.value)} disabled={locked} required/></label>
-    <label>Caption<textarea value={caption} rows={6} onChange={e=>setCaption(e.target.value)} disabled={locked}/></label>
+    <label>Caption<textarea value={caption} rows={9} onChange={e=>setCaption(e.target.value)} disabled={locked}/>
+      <small className={'counter'+(caption.length>captionLimit[post.platform]?' over':'')}>{caption.length.toLocaleString()} / {captionLimit[post.platform].toLocaleString()} characters</small></label>
     <label>Hashtags<input value={tags} onChange={e=>setTags(e.target.value)} disabled={locked}/></label>
     <div className="form-grid"><label>Publishing time<input type="datetime-local" value={schedule} onChange={e=>setSchedule(e.target.value)} disabled={locked}/></label>
     <label>Destination<select value={account} disabled={locked} onChange={e=>setAccount(+e.target.value)}><option value={0}>No account selected</option>
       {snap.accounts.filter(a=>a.platform===post.platform).map(a=><option key={a.id} value={a.id} disabled={a.status!=='connected'}>{a.label}</option>)}</select></label></div>
-    <small className="muted">Time zone {zone}. A destination and future time are required to queue publishing.</small>
+    {!locked&&isLate({...post,scheduled_at:schedule?zonedISO(schedule,zone):null})?<small className="late">This time has passed. Pick a new time so the post can go out.</small>
+      :<small className="muted">Time zone {zone}. A destination and future time are required to queue publishing.</small>}
+    {!locked&&!snap.accounts.some(a=>a.platform===post.platform&&a.status==='connected')&&<small className="hint"><CircleAlert size={14}/> No {platformName[post.platform]} account is connected yet. You can approve now; it will publish once an account is connected and chosen here.</small>}
     <details className="creative-settings"><summary>Creative settings</summary><div className="form-stack">
       <label>Design direction<select value={direction} onChange={e=>setDirection(e.target.value as CreativeDirection|'auto')} disabled={locked}>
         <option value="auto">Choose from the topic</option>{Object.entries(creativeDirections).map(([key,label])=><option key={key} value={key}>{label}</option>)}
@@ -181,8 +184,8 @@ export function Editor({initial,snap,close,refresh}:{initial:Post;snap:Snapshot;
     <Checks checks={post.creative.checks}/>
     <Feedback error={error||post.error||''} success={success}/>
     {!locked&&<><div className="actions">
-      <button className="primary" disabled={busy||!dirty}>Save changes</button>
-      {post.status!=='rejected'&&!rejecting&&<><button type="button" className="button" disabled={busy||dirty} onClick={()=>decision('approve')}><Check size={16}/>{post.account_id&&post.scheduled_at?' Approve & schedule':' Approve'}</button>
+      <button className={dirty?'primary':'button'} disabled={busy||!dirty}>Save changes</button>
+      {post.status!=='rejected'&&!rejecting&&<><button type="button" className={dirty?'button':'primary'} disabled={busy||dirty} title={dirty?'Save your changes first':undefined} onClick={()=>decision('approve')}><Check size={16}/>{post.account_id&&post.scheduled_at?' Approve & schedule':' Approve'}</button>
         <button type="button" className="button" disabled={busy||dirty} onClick={()=>setRejecting(true)}>Reject</button></>}</div>
       {rejecting&&<RejectReason busy={busy} submit={reason=>decision('reject',reason)} cancel={()=>setRejecting(false)}/>}
       <div className="rewrite-box"><label>Ask for changes<textarea rows={2} maxLength={500} value={changes} placeholder="For example: shorter, mention the weekend batch, friendlier tone"
@@ -212,6 +215,7 @@ export function Accounts({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>
     finally{setBusy(false);}
   }
   const manager=canManage(snap.business);
+  const admin=snap.business.role==='admin';
   return <><PageTitle title="Social accounts" body="Connect official platform accounts and choose where approved posts publish."/>
     <Feedback error={error} success={success}/>
     {!!choices.length&&<div className="panel padded form-stack"><h2>Select an account</h2>{choices.map(item=><button className="button" key={item.index} disabled={busy}
@@ -221,7 +225,7 @@ export function Accounts({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>
     <div className="channels">{allPlatforms.map(platform=>{
       const accounts=snap.accounts.filter(a=>a.platform===platform);
       return <article className="panel padded channel-card" key={platform}><div className="between"><PlatformLabel platform={platform}/>
-        <span className="pill neutral">{accounts.length?accounts.length+' connected':snap.providers[platform]?'Ready to connect':'Setup required'}</span></div>
+        <span className="pill neutral">{accounts.length?accounts.length+' connected':snap.providers[platform]?'Ready to connect':admin?'Setup required':'Not available yet'}</span></div>
         <p>{{linkedin:'Personal profiles and authorized organization pages.',instagram:'Professional accounts linked to a Facebook Page.',
           facebook:'Facebook Pages you have permission to manage.',google_business:'Business Profile locations on Google Search and Maps.'}[platform]}</p>
         {accounts.map(a=><div key={a.id}><div className="account-row"><div><strong>{a.label}</strong><small>{a.status==='expired'?'Reauthorization required':a.is_default?'Default account':'Connected'}</small></div>
@@ -233,8 +237,9 @@ export function Accounts({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>
         {manager&&<button className="button" disabled={busy||!snap.providers[platform]} onClick={()=>void run(async()=>{
           const {url}=await api<{url:string}>(path+'/oauth/'+platform,'POST');location.assign(url);
         },'Opening account authorization…')}><ExternalLink size={16}/> {accounts.length?'Connect or reauthorize':'Connect '+platformName[platform]}</button>}
-        {!snap.providers[platform]&&<small className="muted">Add {{linkedin:'LinkedIn',google_business:'Google'}[platform as string]??'Meta'} app credentials to the server environment.</small>}
-        {(platform==='instagram'||platform==='google_business')&&!snap.public_media_configured&&<small className="warning"><CircleAlert size={15}/> Publishing requires a public HTTPS image endpoint.</small>}
+        {!snap.providers[platform]&&<small className="muted">{admin?`Add ${{linkedin:'LinkedIn',google_business:'Google'}[platform as string]??'Meta'} app credentials to the server environment.`
+          :'Your account manager will switch this on for you.'}</small>}
+        {admin&&(platform==='instagram'||platform==='google_business')&&!snap.public_media_configured&&<small className="warning"><CircleAlert size={15}/> Publishing requires a public HTTPS image endpoint.</small>}
       </article>;
     })}</div></>;
 }

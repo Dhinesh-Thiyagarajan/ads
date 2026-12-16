@@ -1,6 +1,6 @@
-import {ArrowDownRight, ArrowRight, CalendarClock, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, Clock3, FileText, MessageCircle, Square, WandSparkles} from 'lucide-react';
+import {ArrowDownRight, ArrowRight, CalendarClock, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Circle, CircleAlert, Clock3, FileText, MessageCircle, Square, WandSparkles, X} from 'lucide-react';
 import {useMemo,useState} from 'react';
-import {api, dateInput, errorMessage, platformName, root, statusName, timeLabel, zonedISO, type Post, type Snapshot, type Status} from './data';
+import {api, canManage, dateInput, errorMessage, platformName, root, statusName, timeLabel, zonedISO, type Post, type Snapshot, type Status} from './data';
 import {Checks, Creative, Empty, PageTitle, PlatformIcon, PlatformLabel, StatusPill} from './common';
 
 type View = (page:string)=>void;
@@ -15,8 +15,10 @@ export function Overview({snap,go,open,plan,refresh}:{snap:Snapshot;go:View;open
     {title:'Published',value:counts.published ?? 0,Icon:CheckCircle2,note:'Live on your channels',page:'analytics',tone:'published'}
   ];
   const recent = posts.filter(post=>['awaiting_approval','draft','generating'].includes(post.status)).slice(0,3);
-  const upcoming = [...posts].filter(post => post.scheduled_at && !['rejected','published','failed'].includes(post.status))
+  const now = new Date().toISOString();
+  const upcoming = [...posts].filter(post => post.scheduled_at && post.scheduled_at>now && !['rejected','published','failed'].includes(post.status))
     .sort((a,b)=>a.scheduled_at!.localeCompare(b.scheduled_at!)).slice(0,4);
+  const late = posts.filter(isLate);
   const running = jobs.find(job=>job.mode==='plan' && ['queued','running'].includes(job.state));
   const active = !!running;
   const [stopping,setStopping] = useState(false);
@@ -40,6 +42,9 @@ export function Overview({snap,go,open,plan,refresh}:{snap:Snapshot;go:View;open
     <section className="metrics" aria-label="Publishing metrics">{metrics.map(({title,value,Icon,note,page,tone})=>
       <button className="metric" key={title} onClick={()=>go(page)}><span className={'metric-icon '+tone}><Icon size={18}/></span><ArrowDownRight className="metric-arrow" size={15}/>
         <strong>{value}</strong><span className="metric-label">{title}</span><small>{note}</small></button>)}</section>
+    <GettingStarted snap={snap} go={go}/>
+    {late.length>0 && <div className="warning"><CircleAlert size={18}/><span>{late.length} {late.length===1?'draft has':'drafts have'} passed {late.length===1?'its':'their'} posting time. Pick a new time, or drag {late.length===1?'it':'them'} to another day on the calendar.</span>
+      <button className="text-button" onClick={()=>go('calendar')}>Open calendar</button></div>}
     {!!counts.failed && <div className="warning"><CircleAlert size={18}/><span>{counts.failed} {counts.failed===1?'post needs':'posts need'} attention.</span><button className="text-button" onClick={()=>go('review')}>Open content queue</button></div>}
     <div className="overview-grid">
       <section className="panel"><div className="panel-head"><div><h2>Approval queue</h2><p>Review the latest drafts.</p></div><button className="text-button" onClick={()=>go('review')}>View queue <ArrowRight size={16}/></button></div>
@@ -52,12 +57,37 @@ export function Overview({snap,go,open,plan,refresh}:{snap:Snapshot;go:View;open
         {upcoming.length ? upcoming.map(post=><button className="upcoming" key={post.id} onClick={()=>open(post)}>
           <time><strong>{timeLabel(post.scheduled_at,business.timezone,{day:'numeric'})}</strong><small>{timeLabel(post.scheduled_at,business.timezone,{month:'short'})}</small></time>
           <span><strong>{post.topic}</strong><small>{timeLabel(post.scheduled_at,business.timezone,{hour:'numeric',minute:'2-digit'})} · {statusName[post.status]}</small></span>
-          <PlatformIcon platform={post.platform}/></button>) : <p className="side-empty">Your proposed and scheduled posts will appear here.</p>}
+          <PlatformIcon platform={post.platform}/></button>) : <p className="side-empty">Posts with a future date will appear here.</p>}
       </section>
       <section className="panel accounts-summary"><div><strong>Connected accounts</strong><small>{accounts.filter(account=>account.status==='connected').length} active across your channels</small></div>
         <button className="icon-button" aria-label="Manage social accounts" onClick={()=>go('accounts')}><ArrowRight size={17}/></button></section></div>
     </div>
   </>;
+}
+
+/** A draft or approved post whose planned time is already behind us: it won't publish until it gets a new time. */
+export function isLate(post:Post) {
+  return !!post.scheduled_at && ['draft','awaiting_approval','approved'].includes(post.status) && post.scheduled_at<new Date().toISOString();
+}
+
+/** First steps for a new workspace; hides itself once everything is done or the owner dismisses it. */
+function GettingStarted({snap,go}:{snap:Snapshot;go:View}) {
+  const key='getting-started-hidden-'+snap.business.id;
+  const [hidden,setHidden]=useState(()=>localStorage.getItem(key)==='1');
+  const connected=snap.accounts.filter(a=>a.status==='connected');
+  const steps=[
+    {done:connected.length>0,label:'Connect a social account',body:'Choose where approved posts go.',page:'accounts'},
+    {done:snap.posts.some(p=>['approved','scheduled','publishing','published'].includes(p.status)),label:'Approve your first post',body:'Check a draft, then approve it.',page:'review'},
+    {done:!!snap.business.whatsapp_alerts,label:'Get drafts on WhatsApp',body:'Approve from your phone in one tap.',page:'settings'},
+    {done:connected.some(a=>!!a.imported_at),label:'Import your past posts',body:'So new drafts learn from what already worked.',page:'accounts'},
+  ];
+  const left=steps.filter(s=>!s.done).length;
+  if(hidden||!left||!canManage(snap.business))return null;
+  return <section className="panel getting-started"><div className="panel-head"><div><h2>Getting started</h2><p>{steps.length-left} of {steps.length} done</p></div>
+    <button className="icon-button" aria-label="Hide getting started" onClick={()=>{localStorage.setItem(key,'1');setHidden(true);}}><X size={17}/></button></div>
+    <div className="steps">{steps.map(s=><button key={s.label} className={'step'+(s.done?' done':'')} disabled={s.done} onClick={()=>go(s.page)}>
+      {s.done?<CheckCircle2 size={19}/>:<Circle size={19}/>}<span><strong>{s.label}</strong><small>{s.body}</small></span>{!s.done&&<ArrowRight size={16}/>}</button>)}</div>
+  </section>;
 }
 
 export const REJECT_REASONS = ['Wrong or made-up facts','Tone is off','Image doesn\'t fit','Not relevant right now','Too long'];
@@ -138,7 +168,7 @@ export function Review({snap,open,refresh,toast}:{snap:Snapshot;open:(post:Post)
           <PlatformLabel platform={post.platform}/></span><StatusPill status={post.status}/></div>
       <h2><button className="title-button" onClick={()=>open(post)}>{post.topic}</button></h2><p>{post.caption}</p>
       <Checks checks={post.creative.checks} compact/>
-      {post.error && <p className="error">{post.error}</p>}<small><CalendarClock size={15}/>{timeLabel(post.scheduled_at,snap.business.timezone)}</small>
+      {post.error && <p className="error">{post.error}</p>}<small className={isLate(post)?'late':''}><CalendarClock size={15}/>{timeLabel(post.scheduled_at,snap.business.timezone)}{isLate(post)&&' · time passed, pick a new one'}</small>
       {rejecting===post.id ? <RejectReason busy={busy} submit={reason=>decide(post,'reject',reason)} cancel={()=>setRejecting(null)}/> :
       <div className="actions">{states.pending.includes(post.status) && post.status!=='generating' ?
         <><button className="primary" disabled={busy} onClick={()=>decide(post,'approve')}><CheckCircle2 size={16}/> {post.account_id && post.scheduled_at ? 'Approve & schedule' : 'Approve'}</button>
@@ -156,7 +186,7 @@ export function Calendar({snap,open,plan,refresh,toast}:{snap:Snapshot;open:(p:P
   const zone=snap.business.timezone;
   const today = dateInput(new Date().toISOString(),zone).slice(0,10);
   const [cursor,setCursor]=useState(today.slice(0,7));
-  const [view,setView]=useState('month');
+  const [view,setView]=useState(()=>window.matchMedia('(max-width: 660px)').matches?'list':'month');
   const [dragging,setDragging]=useState<number|null>(null),[over,setOver]=useState(''),[error,setError]=useState('');
   const [year,month]=cursor.split('-').map(Number);
   const start = new Date(Date.UTC(year,month-1,1));
@@ -189,7 +219,7 @@ export function Calendar({snap,open,plan,refresh,toast}:{snap:Snapshot;open:(p:P
     } catch(e){setError(errorMessage(e));}
   }
   return <>
-    <PageTitle title="Content calendar" body={`Drag a post to another day to move it · ${zone}`}
+    <PageTitle title="Content calendar" body={view==='month'?`Drag a post to another day to move it · ${zone}`:`Times in ${zone}`}
       actions={<button className="primary" onClick={plan}><WandSparkles size={16}/> Generate content</button>}/>
     {error&&<div className="error" role="alert">{error}</div>}
     <section className="panel calendar"><div className="panel-head"><div className="actions">

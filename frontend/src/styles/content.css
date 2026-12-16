@@ -56,3 +56,38 @@ button.photo{cursor:pointer}
 .spin{animation:spin 1.2s linear infinite;vertical-align:-2px}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.spin{animation:none}}
+
+/* ---------- Polish: getting started, overdue posts, editor hints ---------- */
+.getting-started{margin-bottom:18px}
+.getting-started .steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:14px 18px 18px}
+.step{display:flex;align-items:flex-start;gap:10px;text-align:left;border:1px solid var(--line);border-radius:10px;background:var(--paper);padding:12px;font:inherit;color:var(--ink);cursor:pointer}
+.step:hover:not(:disabled){background:var(--hover)}
+.step span{display:grid;gap:2px;flex:1}
+.step small{color:var(--muted);font-size:.76rem}
+.step>svg:first-child{color:var(--muted);flex:none;margin-top:1px}
+.step.done{opacity:.65;cursor:default}
+.step.done>svg:first-child{color:var(--accent)}
+.late{color:var(--danger,#b4372f);font-weight:600}
+.counter{display:block;text-align:right;color:var(--muted);font-size:.72rem;font-weight:500;margin-top:4px}
+.counter.over{color:var(--danger,#b4372f);font-weight:700}
+.hint{display:flex;gap:6px;align-items:flex-start;color:var(--muted);font-size:.78rem}
+.hint svg{flex:none;margin-top:2px}
+
+/* Short laptop screens: keep the whole sidebar in view. */
+@media (max-height:760px) and (min-width:661px){.nav-link{padding:7px 11px}.sidebar nav>div:nth-child(5) .nav-label{padding-top:12px}}
+
+/* Phones: tabs scroll sideways instead of wrapping onto several rows. */
+@media (max-width:1100px){.getting-started .steps{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:660px){
+  .getting-started .steps{grid-template-columns:1fr}
+  .filter-bar{flex-direction:column;align-items:stretch}
+  .filter-bar select{max-width:none;font-size:.8rem}
+  .tabs:not(.compact){flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-left:-12px;margin-right:-12px;padding:0 12px}
+  .tabs:not(.compact)::-webkit-scrollbar{display:none}
+  .tabs button{white-space:nowrap;flex:none}
+  .calendar .panel-head{flex-wrap:wrap;gap:10px}
+  .calendar .panel-head h2{font-size:1rem}
+  .calendar-list .list-item{flex-wrap:wrap;row-gap:6px}
+  .calendar-list .list-item strong{flex:1 1 100%;order:-1}
+  .calendar-list .list-item .pill{margin-left:auto}
+}

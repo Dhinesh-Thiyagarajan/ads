@@ -311,7 +311,7 @@ export function Insights({snap}:{snap:Snapshot}) {
     <Feedback error={error||actionError} success={success}/>
     {top?<section className="panel padded top-post"><Trophy size={22}/><div><small>Top post</small><h2>{top.topic}</h2>
       <p>{top.likes.toLocaleString()} likes · {top.positive} positive comments · {top.comments} comments · {top.score}× a typical {platformName[top.platform]} post</p></div></section>
-      :<div className="panel"><Empty title="No performance data yet" body={`Metrics are collected automatically every few hours after posts are published. The first refinement runs once ${every} published posts are at least ${data.mature_days} days old.`}/></div>}
+      :<div className="panel"><Empty title="No performance data yet" body={`Metrics are collected automatically every few hours after posts are published. The first refinement runs once ${every} published posts are at least ${data.mature_days} days old. To start sooner, import your past posts from Social accounts.`}/></div>}
     {!!data.ranked.length&&<section className="panel section-gap"><div className="panel-head"><div><h2>Post performance</h2><p>Score compares each post with the typical post on the same platform. Positive comments count extra; negative ones count against.</p></div></div>
       <div className="table-wrap"><table className="rank-table"><thead><tr><th>#</th><th>Post</th><th>Likes</th><th>Comments</th><th>Positive</th><th>Negative</th><th>Score</th></tr></thead>
         <tbody>{data.ranked.slice(0,20).map((p,i)=><tr key={p.id}><td>{i+1}</td><td><PlatformLabel platform={p.platform}/> {p.topic}</td><td>{p.likes}</td><td>{p.comments}</td>

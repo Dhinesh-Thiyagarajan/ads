@@ -43,6 +43,9 @@ export const blankProfile: Profile = {
   name:'', description:'', industry:'', website:'', offerings:'', audience:'', location:'', contact:'',
   voice:'Professional and friendly', language:'English', primary:'#a1432c', secondary:'#f6e7db', goals:'', verified_claims:'', platforms:[...platforms]
 };
+/** Longest caption each platform accepts. */
+export const captionLimit:Record<Platform,number> = {instagram:2200,facebook:63206,linkedin:3000,google_business:1500};
+
 export type Account = {
   id:number; platform:Platform; label:string; external_id:string; is_default:boolean; expires_at:string|null;
   status:'connected'|'expired'; import_requested_at:string|null; imported_at:string|null;
