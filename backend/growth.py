@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from datetime import datetime, timedelta
 from decimal import Decimal
 from statistics import median
@@ -18,10 +19,16 @@ log = logging.getLogger("postroom.growth")
 GROWTH_LOCK = 292233
 LIVE = ("approved", "launching", "active", "paused", "completed")
 MIN_LEARNING_POSTS = 4
+# Engagement keeps arriving for a few days, so newer posts would always look weakest.
+MATURE_DAYS = 3
+# A post type needs this many posts before the guidance may steer away from it.
+MIN_TYPE_POSTS = 5
 
 
 def growth_settings(raw):
-    return GrowthSettings.model_validate(raw or {})
+    # Ignore settings from older versions (such as the former day-based learning interval).
+    known = {key: value for key, value in (raw or {}).items() if key in GrowthSettings.model_fields}
+    return GrowthSettings.model_validate(known)
 
 
 def brand(conn, business_id):
@@ -80,6 +87,69 @@ def sync_comments(business_id, cfg):
     return added
 
 
+def sync_messages(business_id):
+    """Direct messages to connected Instagram accounts and Facebook Pages join the comment inbox."""
+    if not social.messaging_enabled():
+        return 0
+    with core.db() as conn:
+        accounts = conn.execute(
+            """SELECT * FROM accounts WHERE business_id=%s AND status='connected' AND platform IN ('facebook','instagram')
+               AND (scopes && ARRAY['pages_messaging','instagram_manage_messages'])""", (business_id,)).fetchall()
+    added = 0
+    for account in accounts:
+        try:
+            token, _ = social.refreshed(account)
+            found = social.conversations(account["platform"], token)
+        except social.SocialError as exc:
+            with core.db() as conn:
+                conn.execute("UPDATE growth_state SET last_error=%s WHERE business_id=%s", (str(exc), business_id))
+            continue
+        with core.db() as conn:
+            for item in found:
+                if not item["author_id"] or item["author_id"] == account["external_id"]:
+                    continue  # the business's own messages
+                added += conn.execute(
+                    """INSERT INTO comments(business_id,kind,account_id,thread_id,platform,external_id,author,author_id,
+                       message,commented_at) VALUES (%s,'message',%s,%s,%s,%s,%s,%s,%s,COALESCE(%s::timestamptz,now()))
+                       ON CONFLICT DO NOTHING""",
+                    (business_id, account["id"], item["thread"], account["platform"], item["id"], item["author"][:120],
+                     item["author_id"][:80], item["message"][:4000], item["created"])).rowcount
+    return added
+
+
+def warn_expiring(business_id):
+    """Tell the owner a week before a platform connection runs out, once per connection."""
+    with core.db() as conn:
+        rows = conn.execute(
+            """UPDATE accounts SET expiry_warned_at=now() WHERE business_id=%s AND status='connected'
+               AND expires_at IS NOT NULL AND expires_at < now()+interval '7 days' AND refresh_token IS NULL
+               AND (expiry_warned_at IS NULL OR expiry_warned_at < expires_at-interval '8 days')
+               RETURNING label,platform,expires_at""", (business_id,)).fetchall()
+        for row in rows:
+            core.notify(conn, business_id, "account_expiring",
+                        f"{row['label']} ({row['platform'].replace('_', ' ').title()}) disconnects on "
+                        f"{row['expires_at']:%d %b}. Reconnect it in Social accounts to keep posting.")
+    return bool(rows)
+
+
+def report_due(business_id, timezone, last_month):
+    """On the first days of a month, announce last month's report once."""
+    now = core.utcnow().astimezone(ZoneInfo(timezone))
+    previous = (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+    if now.day > 7 or last_month == previous:
+        return False
+    with core.db() as conn:
+        conn.execute("UPDATE growth_state SET report_month=%s WHERE business_id=%s", (previous, business_id))
+        published = conn.execute(
+            """SELECT count(*) FROM posts WHERE business_id=%s AND status='published'
+               AND to_char(published_at AT TIME ZONE %s,'YYYY-MM')=%s""", (business_id, timezone, previous)).fetchone()["count"]
+        if published:
+            month = datetime.strptime(previous, "%Y-%m").strftime("%B %Y")
+            core.notify(conn, business_id, "report", f"Your {month} report is ready: {published} posts published. "
+                                                     "Download it from Analytics.")
+    return True
+
+
 def clip(text, limit):
     """Shorten to the platform limit at a word break, never mid-word."""
     text = (text or "").strip()
@@ -93,13 +163,14 @@ def clip(text, limit):
 def analyze_comments(business_id, cfg):
     with core.db() as conn:
         pending = conn.execute(
-            """SELECT c.*,p.topic FROM comments c JOIN posts p ON p.id=c.post_id
+            """SELECT c.*,COALESCE(p.topic,'') AS topic FROM comments c LEFT JOIN posts p ON p.id=c.post_id
                WHERE c.business_id=%s AND c.status='new' ORDER BY c.id LIMIT 10""", (business_id,)).fetchall()
         if not pending:
             return False
         profile, ai_cfg, _ = brand(conn, business_id)
     batch = [{"index": i, "platform": c["platform"], "author": c["author"], "comment": c["message"][:1500],
-              "on_post_about": c["topic"]} for i, c in enumerate(pending)]
+              "on_post_about": c["topic"] if c["kind"] == "comment" else "a private direct message to the business"}
+             for i, c in enumerate(pending)]
     results = {r.index: r for r in engine(ai_cfg).analyze_comments(profile, batch).results}
     with core.db() as conn:
         recent_auto = conn.execute(
@@ -127,11 +198,17 @@ def analyze_comments(business_id, cfg):
                    WHERE id=%s AND status='new'""",
                 (result.category, result.sentiment, result.confidence, result.summary, result.reply.strip(),
                  status, auto, comment["id"]))
-            who = comment["author"] or "someone"
-            if result.category == "registration":
-                core.notify(conn, business_id, "lead", f"Registration enquiry from {who}: “{comment['message'][:120]}”")
-            elif result.category == "complaint":
-                core.notify(conn, business_id, "complaint", f"Complaint from {who} needs a reply: “{comment['message'][:120]}”")
+            if status != "awaiting_approval":
+                continue
+            # Every comment held for review alerts the owner, so questions never sit unseen.
+            who, quote = comment["author"] or "someone", comment["message"][:120]
+            noun = "Message" if comment["kind"] == "message" else "Comment"
+            kind, text = {
+                "registration": ("lead", f"Registration enquiry from {who}: “{quote}”"),
+                "complaint": ("complaint", f"Complaint from {who} needs a reply: “{quote}”"),
+                "pricing": ("question", f"Fee question from {who} needs a reply: “{quote}”"),
+            }.get(result.category, ("comment", f"{noun} from {who} is waiting for a reply: “{quote}”"))
+            core.notify(conn, business_id, kind, text)
     return True
 
 
@@ -149,13 +226,23 @@ def send_replies(business_id):
             continue
         try:
             with core.db() as conn:
-                account = conn.execute(
-                    """SELECT a.* FROM posts p JOIN accounts a ON a.id=p.account_id AND a.business_id=p.business_id
-                       WHERE p.id=%s AND a.status='connected'""", (comment["post_id"],)).fetchone()
+                if comment["kind"] == "message":
+                    account = conn.execute("SELECT * FROM accounts WHERE id=%s AND business_id=%s AND status='connected'",
+                                           (comment["account_id"], business_id)).fetchone()
+                else:
+                    account = conn.execute(
+                        """SELECT a.* FROM posts p JOIN accounts a ON a.id=p.account_id AND a.business_id=p.business_id
+                           WHERE p.id=%s AND a.status='connected'""", (comment["post_id"],)).fetchone()
             if not account:
-                raise social.SocialError("Reconnect the account that published this post.")
+                raise social.SocialError("Reconnect the account that received this.")
             token, _ = social.refreshed(account)
-            reply_id = social.reply(comment["platform"], comment["external_id"], comment["reply"], token)
+            if comment["kind"] == "message":
+                if comment["commented_at"] < core.utcnow() - timedelta(hours=24):
+                    raise social.SocialError("Meta only allows replies within 24 hours of the customer's message. "
+                                             "Reply from the Instagram or Facebook app instead.")
+                reply_id = social.send_message(comment["platform"], comment["author_id"], comment["reply"], token)
+            else:
+                reply_id = social.reply(comment["platform"], comment["external_id"], comment["reply"], token)
         except social.SocialError as exc:
             note = " It may have been posted: check the platform before sending again." if exc.uncertain else ""
             with core.db() as conn:
@@ -166,6 +253,114 @@ def send_replies(business_id):
                             WHERE id=%s""", (reply_id, comment["id"]))
             core.audit(conn, business_id, "comment.replied", comment_id=comment["id"], auto=comment["auto_replied"])
     return bool(rows)
+
+
+# ---------- importing past posts ----------
+
+IMPORT_BATCH = 10
+
+
+def split_hashtags(caption):
+    """Move a trailing block of hashtags out of the caption, as drafts keep them; inline tags stay in the text."""
+    lines = (caption or "").rstrip().split("\n")
+    while lines and lines[-1].strip() and all(word.startswith("#") for word in lines[-1].split()):
+        lines.pop()
+    tags = list(dict.fromkeys("#" + tag for tag in re.findall(r"#(\w{1,48})", caption or "")))[:30]
+    return "\n".join(lines).rstrip(), tags
+
+
+def import_due(business_id):
+    """Run any past-post import an owner or admin asked for."""
+    with core.db() as conn:
+        accounts = conn.execute(
+            """SELECT * FROM accounts WHERE business_id=%s AND status='connected' AND import_requested_at IS NOT NULL
+               AND (imported_at IS NULL OR imported_at < import_requested_at) ORDER BY id""", (business_id,)).fetchall()
+    for account in accounts:
+        import_history(business_id, account)
+    return bool(accounts)
+
+
+def finish_import(business_id, account, result):
+    with core.db() as conn:
+        conn.execute("UPDATE accounts SET imported_at=now(),import_result=%s WHERE id=%s",
+                     (Jsonb(result), account["id"]))
+        if result.get("error"):
+            message = f"Couldn't import past posts from {account['label']}: {result['error']}"
+        else:
+            message = (f"Imported {result['imported']} past post{'s' if result['imported'] != 1 else ''} from "
+                       f"{account['label']}" + (f" ({result['videos']} videos or Reels skipped)" if result["videos"] else "")
+                       + ". Learning now starts from your real results.")
+        core.notify(conn, business_id, "import", message)
+        core.audit(conn, business_id, "posts.imported", None, account_id=account["id"], **result)
+
+
+def import_history(business_id, account):
+    """Copy an account's recent posts and their counts into the workspace as published posts.
+
+    Imports are idempotent: posts already in the workspace (published here or imported before) are skipped,
+    so an import interrupted by the AI being unavailable simply continues on the next run."""
+    with core.db() as conn:
+        profile, ai_cfg, _ = brand(conn, business_id)
+    result = {"imported": 0, "existing": 0, "videos": 0, "error": ""}
+    since = core.utcnow() - timedelta(days=30 * account["import_months"])
+    try:
+        token, _ = social.refreshed(account)
+        items = social.history(account["platform"], account, token, since)
+    except social.SocialError as exc:
+        if exc.expired:
+            with core.db() as conn:
+                conn.execute("UPDATE accounts SET status='expired' WHERE id=%s AND status='connected'", (account["id"],))
+        finish_import(business_id, account, result | {"error": str(exc)})
+        return
+    with core.db() as conn:
+        known = {row["external_id"] for row in conn.execute(
+            "SELECT external_id FROM posts WHERE business_id=%s AND platform=%s AND external_id = ANY(%s)",
+            (business_id, account["platform"], [item["id"] for item in items])).fetchall()}
+    fresh = [item for item in items if item["id"] not in known]
+    result["existing"] = len(items) - len(fresh)
+    result["videos"] = sum(item["kind"] == "video" for item in fresh)
+    fresh = [item for item in fresh if item["kind"] != "video"]
+    writer = engine(ai_cfg)
+    for start in range(0, len(fresh), IMPORT_BATCH):
+        batch = fresh[start:start + IMPORT_BATCH]
+        texts = [{"index": n, "caption": clip(item["caption"], 600), "format": item["kind"]}
+                 for n, item in enumerate(batch) if item["caption"].strip()]
+        labels = {label.index: label for label in writer.classify_posts(profile, texts).results} if texts else {}
+        for n, item in enumerate(batch):
+            caption, hashtags = split_hashtags(item["caption"])
+            label = labels.get(n)
+            category = label.category if label else ("Showcase" if not caption else "Informational")
+            topic = label.topic if label else (clip(caption.split("\n")[0], 60) or "Photo post")
+            values = item["values"]
+            if account["platform"] == "linkedin":
+                try:
+                    values = social.insights("linkedin", item["id"], account, token)
+                except social.SocialError:
+                    values = {}
+            image = None
+            if item["image"]:
+                try:
+                    data = social.fetch_image(item["image"])
+                    image = media.decode_image(data) if data else None
+                except ValueError:
+                    image = None
+            with core.db() as conn:
+                if conn.execute("SELECT 1 FROM posts WHERE business_id=%s AND platform=%s AND external_id=%s",
+                                (business_id, account["platform"], item["id"])).fetchone():
+                    continue
+                media_ids = [media.write_media(conn, business_id, "creative", image, {"role": "imported"})["id"]] if image else []
+                post = conn.execute(
+                    """INSERT INTO posts(business_id,platform,topic,category,caption,hashtags,creative,media_ids,account_id,
+                                         status,external_id,published_at,origin)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'published',%s,to_timestamp(%s),'imported') RETURNING id""",
+                    (business_id, account["platform"], topic, category, caption, hashtags,
+                     Jsonb({"imported": True, "format": item["kind"], "link": item["link"]}), media_ids,
+                     account["id"], item["id"], item["time"])).fetchone()
+                if values:
+                    conn.execute("INSERT INTO metrics(business_id,post_id,values) VALUES (%s,%s,%s)",
+                                 (business_id, post["id"], Jsonb(values)))
+            result["imported"] += 1
+    finish_import(business_id, account, result)
 
 
 # ---------- metrics and learning ----------
@@ -189,8 +384,10 @@ def sync_metrics(business_id):
                          (business_id, row["post_id"], Jsonb(values)))
 
 
-def performance(conn, business_id):
-    """Published posts with metrics, scored as engagement relative to that platform's typical post."""
+def performance(conn, business_id, mature_only=False):
+    """Published posts with metrics, scored as engagement relative to that platform's typical post.
+
+    mature_only keeps posts old enough for their engagement to have settled, as learning needs."""
     rows = conn.execute(
         """SELECT p.id,p.platform,p.topic,p.category,p.caption,p.hashtags,p.creative,p.published_at,m.values,
                   COALESCE(c.positive,0) AS positive,COALESCE(c.negative,0) AS negative
@@ -199,8 +396,9 @@ def performance(conn, business_id):
                              count(*) FILTER (WHERE sentiment='negative') AS negative
                       FROM comments WHERE business_id=%s AND category IS DISTINCT FROM 'spam' GROUP BY post_id) c
              ON c.post_id=p.id
-           WHERE p.business_id=%s AND p.status='published' AND p.deleted_at IS NULL""",
-        (business_id, business_id)).fetchall()
+           WHERE p.business_id=%s AND p.status='published' AND p.deleted_at IS NULL
+             AND (NOT %s OR p.published_at <= now() - make_interval(days=>%s))""",
+        (business_id, business_id, mature_only, MATURE_DAYS)).fetchall()
     scored = []
     for row in rows:
         values = row["values"] or {}
@@ -231,10 +429,36 @@ def learning_brief(conn, item, zone):
             "score": item["score"], "sample_positive_comments": [q["message"][:200] for q in quotes]}
 
 
+def type_stats(ranked):
+    """Posts and average score per post type; types with too few posts are marked as not yet judged."""
+    groups = {}
+    for item in ranked:
+        groups.setdefault(item["category"], []).append(item["score"])
+    return [{"category": category, "posts": len(scores), "average_score": round(sum(scores) / len(scores), 2),
+             "enough_evidence": len(scores) >= MIN_TYPE_POSTS} for category, scores in sorted(groups.items())]
+
+
+def owner_feedback(conn, business_id, limit=15):
+    """What the owner said when rejecting drafts or asking for changes, newest first."""
+    rows = conn.execute(
+        """SELECT * FROM (
+             SELECT p.topic,p.category,a.reason AS said,'rejected' AS action,a.created_at FROM approvals a
+             JOIN posts p ON p.id=a.post_id WHERE a.business_id=%s AND a.decision='reject' AND a.reason<>''
+             UNION ALL
+             SELECT p.topic,p.category,j.instructions,'asked to change',j.created_at FROM generation_jobs j
+             JOIN posts p ON p.id=j.post_id WHERE j.business_id=%s AND j.instructions<>''
+           ) f ORDER BY created_at DESC LIMIT %s""", (business_id, business_id, limit)).fetchall()
+    return [{"topic": row["topic"], "type": row["category"], "action": row["action"], "said": row["said"]} for row in rows]
+
+
+def mature_count(conn, business_id):
+    return len(performance(conn, business_id, mature_only=True))
+
+
 def learn(business_id, actor=None):
     """Analyse performance and replace the active guidance. Returns the new version or None if data is thin."""
     with core.db() as conn:
-        ranked = performance(conn, business_id)
+        ranked = performance(conn, business_id, mature_only=True)
         if len(ranked) < MIN_LEARNING_POSTS:
             return None
         profile, ai_cfg, timezone = brand(conn, business_id)
@@ -243,10 +467,13 @@ def learn(business_id, actor=None):
         top = [learning_brief(conn, item, zone) for item in ranked[:size]]
         bottom = [learning_brief(conn, item, zone) for item in ranked[-size:]]
         current = active_guidance(conn, business_id)
-    result = engine(ai_cfg).learn(profile, top, bottom, current)
+        feedback = owner_feedback(conn, business_id)
+    types = type_stats(ranked)
+    result = engine(ai_cfg).learn(profile, top, bottom, current, types, feedback)
     best = ranked[0]
     evidence = {"top": [{key: item[key] for key in ("id", "topic", "platform", "score", "likes", "positive")} for item in ranked[:size]],
-                "bottom": [{key: item[key] for key in ("id", "topic", "platform", "score", "likes", "positive")} for item in ranked[-size:]]}
+                "bottom": [{key: item[key] for key in ("id", "topic", "platform", "score", "likes", "positive")} for item in ranked[-size:]],
+                "types": types, "feedback": feedback}
     with core.db() as conn:
         version = activate(conn, business_id, result.guidance, "learning", actor, result.summary,
                            [insight.model_dump() for insight in result.insights], evidence)
@@ -254,6 +481,8 @@ def learn(business_id, actor=None):
                     f"Top post: “{best['topic']}” ({best['likes']} likes, {best['positive']} positive comments). "
                     f"Content guidance updated: {result.summary}")
         core.audit(conn, business_id, "learning.updated", actor, version=version["id"])
+        conn.execute("UPDATE growth_state SET learned_posts=%s,learned_at=now() WHERE business_id=%s",
+                     (len(ranked), business_id))
     return version
 
 
@@ -477,6 +706,13 @@ def recover_interrupted():
 def business_tick(state):
     business_id = state["business_id"]
     cfg = growth_settings(state["settings"])
+    if state.get("status", "active") != "active":
+        # A paused client gets no new AI work, replies or launches, but live ads still respect their caps.
+        if due(state["ads_synced_at"], timedelta(minutes=30)):
+            with core.db() as conn:
+                mark(conn, business_id, "ads_synced_at")
+            sync_ads(business_id, cfg, state["timezone"])
+        return False
     ai_ready = not state["paused_until"] or state["paused_until"] <= core.utcnow()
     busy = False
     try:
@@ -487,21 +723,36 @@ def business_tick(state):
             with core.db() as conn:
                 mark(conn, business_id, "ads_synced_at")
             sync_ads(business_id, cfg, state["timezone"])
-        if due(state["comments_synced_at"], timedelta(minutes=cfg.comment_sync_minutes)):
+        # A webhook from Meta asks for an immediate sync instead of waiting for the next poll.
+        pushed = state["sync_requested_at"] and (not state["comments_synced_at"]
+                                                 or state["sync_requested_at"] > state["comments_synced_at"])
+        if pushed or due(state["comments_synced_at"], timedelta(minutes=cfg.comment_sync_minutes)):
             with core.db() as conn:
                 mark(conn, business_id, "comments_synced_at")
             sync_comments(business_id, cfg)
+        if pushed or due(state["messages_synced_at"], timedelta(minutes=cfg.comment_sync_minutes)):
+            with core.db() as conn:
+                mark(conn, business_id, "messages_synced_at")
+            busy |= bool(sync_messages(business_id))
         if ai_ready:
+            busy |= import_due(business_id)
             busy |= analyze_comments(business_id, cfg)
         busy |= send_replies(business_id)
         if due(state["metrics_synced_at"], timedelta(hours=6)):
             with core.db() as conn:
                 mark(conn, business_id, "metrics_synced_at")
             sync_metrics(business_id)
-        if ai_ready and cfg.learning_enabled and due(state["learned_at"], timedelta(days=cfg.learning_days)):
+            warn_expiring(business_id)
+        report_due(business_id, state["timezone"], state["report_month"])
+        if ai_ready and cfg.learning_enabled:
             with core.db() as conn:
-                mark(conn, business_id, "learned_at")
-            learn(business_id)
+                ready = mature_count(conn, business_id)
+            # The hourly guard stops a failing refinement from retrying on every tick.
+            if (ready >= MIN_LEARNING_POSTS and ready - state["learned_posts"] >= cfg.learning_every_posts
+                    and due(state["learned_at"], timedelta(hours=1))):
+                with core.db() as conn:
+                    mark(conn, business_id, "learned_at")
+                learn(business_id)
     except GenerationError as exc:
         with core.db() as conn:
             conn.execute("""UPDATE growth_state SET last_error=%s,paused_until=now()+interval '15 minutes'
@@ -521,7 +772,7 @@ def tick():
             tick.recovered = True
         with core.db() as conn:
             conn.execute("INSERT INTO growth_state(business_id) SELECT id FROM businesses ON CONFLICT DO NOTHING")
-            states = conn.execute("""SELECT g.*,b.timezone FROM growth_state g JOIN businesses b ON b.id=g.business_id
+            states = conn.execute("""SELECT g.*,b.timezone,b.status FROM growth_state g JOIN businesses b ON b.id=g.business_id
                                      JOIN profiles p ON p.business_id=b.id""").fetchall()
         busy = False
         for state in states:

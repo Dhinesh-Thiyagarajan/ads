@@ -14,6 +14,7 @@ from .schemas import COMMENT_CATEGORIES, CampaignDraft, CampaignEdit, GrowthSett
 
 router = APIRouter()
 EDITABLE_CAMPAIGN = ("awaiting_approval", "rejected", "failed")
+CLIENT_SETTINGS = ("ads_monthly_cap", "ads_max_daily_budget")
 
 
 def state(conn, bid):
@@ -39,9 +40,13 @@ def get_growth(bid: int, request: Request):
 @router.put("/api/businesses/{bid}/growth")
 def put_growth(bid: int, body: GrowthSettings, request: Request):
     with core.db() as conn:
-        _, actor = core.tenant(conn, request, bid, owner=True)
-        state(conn, bid)
-        conn.execute("UPDATE growth_state SET settings=%s WHERE business_id=%s", (Jsonb(body.model_dump()), bid))
+        business, actor = core.tenant(conn, request, bid, owner=True)
+        current = growth.growth_settings(state(conn, bid)["settings"]).model_dump()
+        values = body.model_dump()
+        if not core.manages(actor, business):
+            # Clients set their own ad budgets; replies and refinement are set by the account manager.
+            values = current | {key: values[key] for key in CLIENT_SETTINGS}
+        conn.execute("UPDATE growth_state SET settings=%s WHERE business_id=%s", (Jsonb(values), bid))
         core.audit(conn, bid, "growth.configured", actor["id"])
     return {"ok": True}
 
@@ -66,7 +71,7 @@ def campaign_row(conn, bid, cid, lock=False):
 @router.get("/api/businesses/{bid}/ads")
 def list_ads(bid: int, request: Request):
     with core.db() as conn:
-        business, _ = core.tenant(conn, request, bid)
+        business, _ = core.tenant(conn, request, bid, feature="ads")
         campaigns = conn.execute(
             """SELECT c.*,p.topic,p.platform,p.media_ids,a.label AS account_label,a.sandbox
                FROM ad_campaigns c JOIN posts p ON p.id=c.post_id JOIN ad_accounts a ON a.id=c.ad_account_id
@@ -90,7 +95,7 @@ def connect_sandbox(bid: int, provider: str, request: Request):
     if not ads.sandbox_enabled():
         raise HTTPException(403, "Sandbox mode is off. Set SANDBOX_MODE=true on the server to use it.")
     with core.db() as conn:
-        _, actor = core.tenant(conn, request, bid, owner=True)
+        _, actor = core.tenant(conn, request, bid, owner=True, feature="ads")
         row = conn.execute(
             """INSERT INTO ad_accounts(business_id,provider,external_id,label,currency,sandbox,details)
                VALUES (%s,%s,%s,%s,'INR',true,%s)
@@ -104,7 +109,7 @@ def connect_sandbox(bid: int, provider: str, request: Request):
 @router.post("/api/businesses/{bid}/ad-accounts/{aid}/disconnect")
 def disconnect_ad_account(bid: int, aid: int, request: Request):
     with core.db() as conn:
-        _, actor = core.tenant(conn, request, bid, owner=True)
+        _, actor = core.tenant(conn, request, bid, owner=True, feature="ads")
         if conn.execute("SELECT 1 FROM ad_campaigns WHERE ad_account_id=%s AND status IN ('launching','active')",
                         (aid,)).fetchone():
             raise HTTPException(409, "Pause the active campaigns on this account first.")
@@ -117,7 +122,7 @@ def disconnect_ad_account(bid: int, aid: int, request: Request):
 @router.post("/api/businesses/{bid}/ads/campaigns", status_code=201)
 def create_campaign(bid: int, body: CampaignDraft, request: Request):
     with core.db() as conn:
-        _, actor = core.tenant(conn, request, bid)
+        _, actor = core.tenant(conn, request, bid, feature="ads")
         core.rate_limit(f"ads-create:{actor['id']}", 30, 3600)
         post = conn.execute("""SELECT * FROM posts WHERE business_id=%s AND id=%s AND deleted_at IS NULL
                                AND status IN ('approved','scheduled','published')""", (bid, body.post_id)).fetchone()
@@ -150,7 +155,7 @@ def create_campaign(bid: int, body: CampaignDraft, request: Request):
 @router.put("/api/businesses/{bid}/ads/campaigns/{cid}")
 def edit_campaign(bid: int, cid: int, body: CampaignEdit, request: Request):
     with core.db() as conn:
-        _, actor = core.tenant(conn, request, bid)
+        _, actor = core.tenant(conn, request, bid, feature="ads")
         row = campaign_row(conn, bid, cid, True)
         if row["revision"] != body.revision or row["status"] not in EDITABLE_CAMPAIGN or row["uncertain"]:
             raise HTTPException(409, "This campaign changed or is running. Refresh before editing.")
@@ -170,7 +175,7 @@ def campaign_action(bid: int, cid: int, action: str, body: Revision, request: Re
     if action not in {"approve", "reject", "pause", "resume"}:
         raise HTTPException(404, "Unknown campaign action.")
     with core.db() as conn:
-        business, actor = core.tenant(conn, request, bid, owner=action != "reject")
+        business, actor = core.tenant(conn, request, bid, owner=action != "reject", feature="ads")
         conn.execute("SELECT 1 FROM businesses WHERE id=%s FOR UPDATE", (bid,))
         row = campaign_row(conn, bid, cid, True)
         if row["revision"] != body.revision:
@@ -223,9 +228,9 @@ class CategoryChange(BaseModel):
 @router.get("/api/businesses/{bid}/comments")
 def list_comments(bid: int, request: Request):
     with core.db() as conn:
-        core.tenant(conn, request, bid)
+        core.tenant(conn, request, bid, feature="comments")
         rows = conn.execute(
-            """SELECT c.*,p.topic FROM comments c JOIN posts p ON p.id=c.post_id
+            """SELECT c.*,COALESCE(p.topic,'') AS topic FROM comments c LEFT JOIN posts p ON p.id=c.post_id
                WHERE c.business_id=%s ORDER BY c.commented_at DESC,c.id DESC LIMIT 400""", (bid,)).fetchall()
         counts = conn.execute("""SELECT COALESCE(category,'unsorted') AS category,count(*) FROM comments
                                  WHERE business_id=%s GROUP BY 1""", (bid,)).fetchall()
@@ -246,7 +251,7 @@ def comment_row(conn, bid, comment_id):
 @router.post("/api/businesses/{bid}/comments/{comment_id}/send")
 def send_reply(bid: int, comment_id: int, body: ReplyDecision, request: Request):
     with core.db() as conn:
-        _, actor = core.tenant(conn, request, bid)
+        _, actor = core.tenant(conn, request, bid, feature="comments")
         row = comment_row(conn, bid, comment_id)
         if row["status"] not in {"awaiting_approval", "failed", "skipped", "hidden"}:
             raise HTTPException(409, "This comment was already answered or is being sent.")
@@ -262,7 +267,7 @@ def send_reply(bid: int, comment_id: int, body: ReplyDecision, request: Request)
 @router.post("/api/businesses/{bid}/comments/{comment_id}/skip")
 def skip_comment(bid: int, comment_id: int, request: Request):
     with core.db() as conn:
-        _, actor = core.tenant(conn, request, bid)
+        _, actor = core.tenant(conn, request, bid, feature="comments")
         row = comment_row(conn, bid, comment_id)
         if row["status"] in {"sending", "replied"}:
             raise HTTPException(409, "This comment was already answered.")
@@ -275,7 +280,7 @@ def recategorize(bid: int, comment_id: int, body: CategoryChange, request: Reque
     if body.category not in COMMENT_CATEGORIES:
         raise HTTPException(422, "Unknown category.")
     with core.db() as conn:
-        core.tenant(conn, request, bid)
+        core.tenant(conn, request, bid, feature="comments")
         comment_row(conn, bid, comment_id)
         conn.execute("""UPDATE comments SET category=%s,
                         status=CASE WHEN %s='spam' AND status='awaiting_approval' THEN 'hidden'
@@ -289,7 +294,7 @@ def test_comment(bid: int, body: TestComment, request: Request):
     if not ads.sandbox_enabled():
         raise HTTPException(403, "Sandbox mode is off.")
     with core.db() as conn:
-        _, actor = core.tenant(conn, request, bid)
+        _, actor = core.tenant(conn, request, bid, feature="comments")
         core.rate_limit(f"test-comment:{actor['id']}", 60, 3600)
         post = conn.execute("SELECT platform FROM posts WHERE business_id=%s AND id=%s AND deleted_at IS NULL",
                             (bid, body.post_id)).fetchone()
@@ -311,38 +316,39 @@ def public_rank(item):
 @router.get("/api/businesses/{bid}/insights")
 def insights(bid: int, request: Request):
     with core.db() as conn:
-        core.tenant(conn, request, bid)
+        core.tenant(conn, request, bid, feature="insights")
         ranked = growth.performance(conn, bid)
         versions = conn.execute("""SELECT v.*,u.name AS author FROM prompt_versions v LEFT JOIN users u ON u.id=v.created_by
                                    WHERE business_id=%s ORDER BY id DESC LIMIT 25""", (bid,)).fetchall()
         row = state(conn, bid)
         return {"ranked": [public_rank(item) for item in ranked[:50]], "versions": versions,
                 "minimum": growth.MIN_LEARNING_POSTS, "learned_at": row["learned_at"],
+                "mature_posts": growth.mature_count(conn, bid), "learned_posts": row["learned_posts"],
+                "mature_days": growth.MATURE_DAYS,
                 "settings": growth.growth_settings(row["settings"]).model_dump()}
 
 
 @router.post("/api/businesses/{bid}/insights/learn")
 def learn_now(bid: int, request: Request):
     with core.db() as conn:
-        _, actor = core.tenant(conn, request, bid, owner=True)
+        _, actor = core.tenant(conn, request, bid, admin=True, feature="insights")
         core.rate_limit(f"learn:{actor['id']}", 6, 3600)
-        count = len(growth.performance(conn, bid))
+        count = growth.mature_count(conn, bid)
     if count < growth.MIN_LEARNING_POSTS:
-        raise HTTPException(409, f"Learning needs at least {growth.MIN_LEARNING_POSTS} published posts with metrics. "
+        raise HTTPException(409, f"Learning needs at least {growth.MIN_LEARNING_POSTS} published posts with metrics, "
+                                 f"each at least {growth.MATURE_DAYS} days old. "
                                  f"There {'is' if count == 1 else 'are'} {count} so far.")
     try:
         version = growth.learn(bid, actor["id"])
     except GenerationError as exc:
         raise HTTPException(502, str(exc)) from exc
-    with core.db() as conn:
-        growth.mark(conn, bid, "learned_at")
     return version
 
 
 @router.put("/api/businesses/{bid}/insights/guidance")
 def edit_guidance(bid: int, body: GuidanceEdit, request: Request):
     with core.db() as conn:
-        _, actor = core.tenant(conn, request, bid, owner=True)
+        _, actor = core.tenant(conn, request, bid, admin=True, feature="insights")
         conn.execute("SELECT 1 FROM businesses WHERE id=%s FOR UPDATE", (bid,))
         return growth.activate(conn, bid, body.guidance, "manual", actor["id"], "Edited by hand.")
 
@@ -350,7 +356,7 @@ def edit_guidance(bid: int, body: GuidanceEdit, request: Request):
 @router.post("/api/businesses/{bid}/insights/versions/{vid}/restore")
 def restore_guidance(bid: int, vid: int, request: Request):
     with core.db() as conn:
-        _, actor = core.tenant(conn, request, bid, owner=True)
+        _, actor = core.tenant(conn, request, bid, admin=True, feature="insights")
         conn.execute("SELECT 1 FROM businesses WHERE id=%s FOR UPDATE", (bid,))
         old = conn.execute("SELECT * FROM prompt_versions WHERE business_id=%s AND id=%s", (bid, vid)).fetchone()
         if not old:

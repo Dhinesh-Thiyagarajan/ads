@@ -1,28 +1,52 @@
 import json
+import logging
 import os
 import re
 import secrets
 import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from pathlib import Path
 from datetime import timedelta
+from html import escape
+from string import Template
 from typing import Literal
 from urllib.parse import urlencode
 
 import httpx
 from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 
-from . import ads, core, growth_api, media, social, workflow
+from . import admin_api, ads, content_api, core, growth_api, media, social, totp, whatsapp, workflow
 from .ai import Claude, GenerationError, engine, next_run
-from .schemas import AIConfig, Choice, Login, Member, Plan, PostEdit, Profile, Register, Revision, Settings
+from .schemas import AIConfig, Choice, Decision, LinkToken, Login, Member, Plan, PostEdit, Profile, Regenerate, Register, Sections, Settings, SetupPassword, TwoFactorCode
+
+
+log = logging.getLogger("postroom.http")
+
+
+class JsonLines(logging.Formatter):
+    """One JSON object per line, so logs can be searched and shipped to a log service."""
+    def format(self, record):
+        entry = {"time":self.formatTime(record,"%Y-%m-%dT%H:%M:%S"),"level":record.levelname,"logger":record.name,
+                 "message":record.getMessage()}
+        entry.update(getattr(record,"fields",{}))
+        if record.exc_info:
+            entry["error"] = self.formatException(record.exc_info)
+        return json.dumps(entry,default=str)
 
 
 @asynccontextmanager
 async def lifespan(app):
+    if not log.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(JsonLines())
+        log.addHandler(handler)
+        log.setLevel(logging.INFO)
+        log.propagate = False
     core.validate_runtime()
     core.MEDIA_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     yield
@@ -30,12 +54,28 @@ async def lifespan(app):
 
 app = FastAPI(title="Postroom", docs_url=None, redoc_url=None, openapi_url=None,lifespan=lifespan)
 app.include_router(growth_api.router)
+app.include_router(admin_api.router)
+app.include_router(content_api.router)
 DIST = core.ROOT / "frontend/dist"
 
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    if request.method not in {"GET","HEAD","OPTIONS"}:
+    # Every response carries an id that also appears in the log line, so a client's error report can be traced.
+    request_id = request.headers.get("x-request-id","")
+    if not re.fullmatch(r"[A-Za-z0-9-]{8,64}",request_id):
+        request_id = secrets.token_hex(8)
+    started = time.perf_counter()
+    response = await checked(request, call_next)
+    response.headers["X-Request-ID"] = request_id
+    if request.url.path.startswith("/api/") or response.status_code >= 500:
+        log.info("request",extra={"fields":{"id":request_id,"method":request.method,"path":request.url.path,
+                                            "status":response.status_code,"ms":round((time.perf_counter()-started)*1000)}})
+    return response
+
+
+async def checked(request, call_next):
+    if request.method not in {"GET","HEAD","OPTIONS"} and not request.url.path.startswith("/api/webhooks/"):
         if request.headers.get("origin") != core.ORIGIN or request.headers.get("x-postroom") != "1":
             return JSONResponse({"detail":"Request origin could not be verified."},status_code=403)
     size = request.headers.get("content-length")
@@ -50,6 +90,9 @@ async def security_headers(request: Request, call_next):
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
     )
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if core.ORIGIN.startswith("https://"):
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
     return response
@@ -65,13 +108,65 @@ async def validation_error(request, exc):
 def health():
     with core.db() as conn:
         migration = conn.execute("SELECT max(version) AS latest FROM migrations").fetchone()
-    return {"status":"ok","database":"postgresql","migration":migration["latest"]}
+    return {"status":"ok","database":"postgresql","migration":migration["latest"],"registration":core.self_serve()}
+
+
+@app.get("/api/status")
+def status():
+    """For uptime monitors: 200 when everything runs, 503 with the problems otherwise."""
+    try:
+        problems = core.health_problems()
+    except Exception:
+        problems = ["database unavailable"]
+    return JSONResponse({"status":"degraded" if problems else "ok","problems":problems},status_code=503 if problems else 200)
+
+
+LEGAL_STYLE = ("body{font:16px/1.6 system-ui,sans-serif;color:#1d2b26;background:#fdf8ee;max-width:720px;margin:0 auto;padding:32px 20px 64px}"
+               "h1{font-size:30px;margin:0 0 4px}h2{font-size:19px;margin-top:28px}.muted{color:#66716c}a{color:#17614a}"
+               "nav{margin-bottom:28px;font-weight:600}")
+
+
+@app.get("/privacy",response_class=HTMLResponse)
+@app.get("/terms",response_class=HTMLResponse)
+def legal(request: Request):
+    """The privacy policy and terms; company details come from the environment."""
+    name = request.url.path.strip("/")
+    page = Template((core.ROOT / "backend/legal" / f"{name}.html").read_text(encoding="utf-8"))
+    values = {"app":"TwoByte Ads","company":os.getenv("LEGAL_NAME") or "[company name]",
+              "address":os.getenv("LEGAL_ADDRESS") or "[registered address]",
+              "email":os.getenv("SUPPORT_EMAIL") or "[contact email]",
+              "updated":os.getenv("LEGAL_UPDATED") or "[date]"}
+    body = re.sub(r"<!--.*?-->","",page.safe_substitute({key:escape(value) for key,value in values.items()}),flags=re.S)
+    title = "Privacy policy" if name == "privacy" else "Terms of service"
+    return HTMLResponse(f"<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+                        f"<title>{title} · TwoByte Ads</title><style>{LEGAL_STYLE}</style><body><nav><a href='/'>TwoByte Ads</a></nav>{body}")
+
+
+LOOPBACK = {"127.0.0.1","::1","localhost"}
+
+
+@app.get("/api/demo-logins")
+def demo_logins(request: Request):
+    """Demo accounts for the sign-in page, on a local machine only.
+
+    Needs DEMO_LOGINS_FILE in the environment, and both the caller and the address in the browser must be this
+    computer, so the list never appears through a tunnel or on a server."""
+    path = os.getenv("DEMO_LOGINS_FILE","")
+    host = (request.headers.get("host") or "").rsplit(":",1)[0].strip("[]")
+    caller = request.client.host if request.client else ""
+    if not path or caller not in LOOPBACK or host not in LOOPBACK:
+        return []
+    try:
+        rows = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError,ValueError):
+        return []
+    return [{key:str(row.get(key,"")) for key in ("label","email","password")} for row in rows if isinstance(row,dict)][:10]
 
 
 @app.post("/api/auth/register",status_code=201)
 def register(body: Register,request: Request,response: Response):
-    if os.getenv("ALLOW_REGISTRATION","true").lower() != "true":
-        raise HTTPException(403,"Registration is disabled.")
+    if not core.self_serve():
+        raise HTTPException(403,"Registration is disabled. Ask your account manager for an invite.")
     core.rate_limit("registration:" + (request.client.host if request.client else "unknown"),10,900)
     with core.db() as conn:
         actor = conn.execute(
@@ -95,8 +190,54 @@ def login(body: Login,request: Request,response: Response):
         valid = core.matches_password(body.password,row["password_hash"] if row else core.DUMMY_HASH)
         if not row or not valid:
             raise HTTPException(401,"Email or password is incorrect.")
+        if row["totp_enabled"]:
+            if not body.code:
+                return JSONResponse({"detail":"Enter the 6-digit code from your authenticator app.","needs_code":True},status_code=401)
+            step = totp.verify(two_factor_secret(row),body.code,row["totp_last_step"])
+            if step is None:
+                return JSONResponse({"detail":"That code is not valid. Check the time on your phone and try the newest code.",
+                                     "needs_code":True},status_code=401)
+            conn.execute("UPDATE users SET totp_last_step=%s WHERE id=%s",(step,row["id"]))
         core.new_session(conn,response,row["id"])
         return {key:row[key] for key in ("id","name","email")}
+
+
+def two_factor_secret(row):
+    return core.cipher().decrypt(row["totp_secret"].encode()).decode()
+
+
+@app.post("/api/auth/2fa/setup")
+def two_factor_setup(request: Request):
+    """A new secret to add to an authenticator app. It only takes effect once a code from it is confirmed."""
+    with core.db() as conn:
+        actor = core.user(conn,request)
+        row = conn.execute("SELECT totp_enabled FROM users WHERE id=%s",(actor["id"],)).fetchone()
+        if row["totp_enabled"]:
+            raise HTTPException(409,"Two-factor sign-in is already on.")
+        secret = totp.new_secret()
+        conn.execute("UPDATE users SET totp_secret=%s WHERE id=%s",(core.cipher().encrypt(secret.encode()).decode(),actor["id"]))
+        return {"secret":secret,"uri":totp.setup_uri(secret,actor["email"],"TwoByte Ads")}
+
+
+@app.post("/api/auth/2fa/{action}")
+def two_factor_toggle(action: str,body: TwoFactorCode,request: Request):
+    if action not in {"enable","disable"}:
+        raise HTTPException(404,"Unknown action.")
+    with core.db() as conn:
+        actor = core.user(conn,request)
+        core.rate_limit(f"2fa:{actor['id']}",10,900)
+        row = conn.execute("SELECT * FROM users WHERE id=%s FOR UPDATE",(actor["id"],)).fetchone()
+        if not row["totp_secret"] or row["totp_enabled"] == (action == "enable"):
+            raise HTTPException(409,"Start two-factor setup first." if action == "enable" else "Two-factor sign-in is already off.")
+        step = totp.verify(two_factor_secret(row),body.code,row["totp_last_step"])
+        if step is None:
+            raise HTTPException(422,"That code is not valid. Try the newest code from your app.")
+        conn.execute("UPDATE users SET totp_enabled=%s,totp_last_step=%s,totp_secret=CASE WHEN %s THEN totp_secret END WHERE id=%s",
+                     (action == "enable",step,action == "enable",actor["id"]))
+        if action == "enable":
+            # Other signed-in devices must sign in again with a code.
+            conn.execute("DELETE FROM sessions WHERE user_id=%s AND token_hash<>%s",(actor["id"],core.session_hash(request)))
+    return {"ok":True}
 
 
 @app.post("/api/auth/logout")
@@ -123,15 +264,56 @@ def password(body: dict,request: Request):
     return {"ok":True}
 
 
+def valid_link(conn,token,lock=False):
+    row = conn.execute(
+        """SELECT l.*,u.email,u.name FROM access_links l JOIN users u ON u.id=l.user_id
+           WHERE l.token_hash=%s AND l.used_at IS NULL AND l.expires_at>now()""" + (" FOR UPDATE OF l" if lock else ""),
+        (core.digest(token),)
+    ).fetchone()
+    if not row:
+        raise HTTPException(404,"This link has expired or was already used. Ask your account manager for a new one.")
+    return row
+
+
+@app.post("/api/auth/link")
+def check_link(body: LinkToken,request: Request):
+    core.rate_limit("link-ip:" + (request.client.host if request.client else "unknown"),30,900)
+    with core.db() as conn:
+        row = valid_link(conn,body.token)
+        return {"email":row["email"],"name":row["name"],"purpose":row["purpose"]}
+
+
+@app.post("/api/auth/setup")
+def setup_password(body: SetupPassword,request: Request,response: Response):
+    core.rate_limit("link-ip:" + (request.client.host if request.client else "unknown"),30,900)
+    with core.db() as conn:
+        row = valid_link(conn,body.token,lock=True)
+        conn.execute("UPDATE access_links SET used_at=now() WHERE token_hash=%s",(row["token_hash"],))
+        conn.execute("UPDATE users SET password_hash=%s,activated_at=COALESCE(activated_at,now()) WHERE id=%s",
+                     (core.PASSWORDS.hash(body.password),row["user_id"]))
+        # A new password signs out every other device.
+        conn.execute("DELETE FROM sessions WHERE user_id=%s",(row["user_id"],))
+        if conn.execute("SELECT totp_enabled FROM users WHERE id=%s",(row["user_id"],)).fetchone()["totp_enabled"]:
+            return {"id":row["user_id"],"name":row["name"],"email":row["email"],"needs_login":True}  # sign in with a code
+        core.new_session(conn,response,row["user_id"])
+        return {"id":row["user_id"],"name":row["name"],"email":row["email"]}
+
+
 @app.get("/api/me")
 def me(request: Request):
     with core.db() as conn:
         actor = core.user(conn,request)
-        businesses = conn.execute(
-            """SELECT b.*,m.role FROM businesses b JOIN members m ON m.business_id=b.id
-               WHERE m.user_id=%s ORDER BY b.id""",(actor["id"],)
-        ).fetchall()
-        return {"user":actor,"businesses":businesses}
+        if actor["is_admin"]:
+            businesses = conn.execute(
+                """SELECT b.*,COALESCE(m.role,'admin') AS role FROM businesses b
+                   LEFT JOIN members m ON m.business_id=b.id AND m.user_id=%s ORDER BY b.name,b.id""",(actor["id"],)
+            ).fetchall()
+        else:
+            businesses = conn.execute(
+                """SELECT b.*,m.role FROM businesses b JOIN members m ON m.business_id=b.id
+                   WHERE m.user_id=%s ORDER BY b.id""",(actor["id"],)
+            ).fetchall()
+        return {"user":actor,"businesses":businesses,"self_serve":core.self_serve(),"support":core.support_contact()}
 
 
 @app.post("/api/businesses",status_code=201)
@@ -139,11 +321,14 @@ def create_business(body: Profile,request: Request,
                     frequency: Literal["off","daily","three_weekly","weekly","custom"]="weekly"):
     with core.db() as conn:
         actor = core.user(conn,request)
+        if not (actor["is_admin"] or core.self_serve()):
+            raise HTTPException(403,"New clients are added by your account manager.")
         cfg = AIConfig(frequency=frequency)
         zone = Settings(timezone=os.getenv("APP_TIMEZONE","Asia/Kolkata")).timezone
         row = conn.execute("INSERT INTO businesses(name,timezone) VALUES (%s,%s) RETURNING *",(body.name,zone)).fetchone()
         bid = row["id"]
-        conn.execute("INSERT INTO members VALUES (%s,%s,'owner')",(bid,actor["id"]))
+        if not actor["is_admin"]:
+            conn.execute("INSERT INTO members VALUES (%s,%s,'owner')",(bid,actor["id"]))
         conn.execute("INSERT INTO profiles(business_id,details) VALUES (%s,%s)",(bid,Jsonb(body.model_dump())))
         conn.execute("INSERT INTO ai_configs VALUES (%s,%s,%s)",(bid,Jsonb(cfg.model_dump()),next_run(cfg,zone)))
         conn.execute("INSERT INTO growth_state(business_id) VALUES (%s) ON CONFLICT DO NOTHING",(bid,))
@@ -153,12 +338,12 @@ def create_business(body: Profile,request: Request,
                    VALUES (%s,'plan','onboarding',%s,now()+interval '90 seconds')""",(bid,cfg.batch_size)
             )
         core.audit(conn,bid,"business.created",actor["id"])
-        return dict(row,role="owner")
+        return dict(row,role="admin" if actor["is_admin"] else "owner")
 
 
 def safe_accounts(conn,bid):
     return conn.execute(
-        """SELECT id,platform,label,external_id,is_default,expires_at,scopes,
+        """SELECT id,platform,label,external_id,is_default,expires_at,scopes,import_requested_at,imported_at,import_result,
            CASE WHEN expires_at<=now() AND refresh_token IS NULL AND status='connected' THEN 'expired' ELSE status END AS status
            FROM accounts WHERE business_id=%s AND status<>'disconnected' ORDER BY platform,label""",(bid,)
     ).fetchall()
@@ -167,14 +352,22 @@ def safe_accounts(conn,bid):
 @app.get("/api/businesses/{bid}")
 def business(bid: int,request: Request):
     with core.db() as conn:
-        row,_ = core.tenant(conn,request,bid)
+        row,actor = core.tenant(conn,request,bid)
         profile = conn.execute("SELECT * FROM profiles WHERE business_id=%s",(bid,)).fetchone()
         ai = conn.execute("SELECT settings,next_run_at FROM ai_configs WHERE business_id=%s",(bid,)).fetchone()
         ai["settings"] = AIConfig.model_validate(ai["settings"]).model_dump()
+        manages_ai = actor["is_admin"] or (core.self_serve() and row["role"] == "owner")
+        if not manages_ai:
+            # Clients see when drafts arrive, not which models or servers make them.
+            ai["settings"] = {key: ai["settings"][key] for key in ("frequency","custom_days","run_hour","batch_size")}
+        ai["editable"] = manages_ai
         states = conn.execute("SELECT status,count(*) FROM posts WHERE business_id=%s AND deleted_at IS NULL GROUP BY status",
                               (bid,)).fetchall()
+        # Open work and the last 60 days; older posts load page by page from /posts.
         posts = conn.execute(
-            "SELECT * FROM posts WHERE business_id=%s AND deleted_at IS NULL ORDER BY id DESC LIMIT 200",(bid,)
+            """SELECT * FROM posts WHERE business_id=%s AND deleted_at IS NULL
+               AND (status NOT IN ('published','rejected') OR COALESCE(published_at,created_at) > now()-interval '60 days')
+               ORDER BY status IN ('published','rejected'),COALESCE(published_at,scheduled_at,created_at) DESC LIMIT 300""",(bid,)
         ).fetchall()
         notices = conn.execute(
             "SELECT * FROM notifications WHERE business_id=%s ORDER BY id DESC LIMIT 30",(bid,)
@@ -183,14 +376,19 @@ def business(bid: int,request: Request):
             "SELECT id,state,mode,source,error,created_at FROM generation_jobs WHERE business_id=%s ORDER BY id DESC LIMIT 12",
             (bid,)
         ).fetchall()
-        providers = {platform: all(social.credentials(platform)) for platform in core.PLATFORMS}
+        providers = {platform: all(social.credentials(platform)) for platform in core.ALL_PLATFORMS}
         badges = conn.execute(
             """SELECT (SELECT count(*) FROM comments WHERE business_id=%s AND status IN ('awaiting_approval','failed')) AS comments,
                       (SELECT count(*) FROM ad_campaigns WHERE business_id=%s AND status='awaiting_approval') AS ads""",
             (bid,bid)).fetchone()
+        # Badges only count sections the client can see.
+        for section in ("comments","ads"):
+            if section in row["hidden_sections"] or (section not in core.PACK_FEATURES[row["pack"]] and not actor["is_admin"]):
+                badges[section] = 0
         return {"badges":badges,"sandbox":ads.sandbox_enabled(),"business":row,"profile":profile,"ai":ai,"counts":{x["status"]:x["count"] for x in states},
                 "posts":posts,"notifications":notices,"jobs":jobs,"accounts":safe_accounts(conn,bid),
-                "providers":providers,"public_media_configured":bool(core.MEDIA_ORIGIN)}
+                "providers":providers,"public_media_configured":bool(core.MEDIA_ORIGIN),
+                "messaging":social.messaging_enabled(),"whatsapp_configured":whatsapp.configured()}
 
 
 @app.put("/api/businesses/{bid}/profile")
@@ -206,8 +404,10 @@ def update_profile(bid: int,body: Profile,request: Request):
 @app.put("/api/businesses/{bid}/settings")
 def settings(bid: int,body: Settings,request: Request):
     with core.db() as conn:
-        _,actor = core.tenant(conn,request,bid,owner=True)
+        row,actor = core.tenant(conn,request,bid,owner=True)
         conn.execute("SELECT id FROM businesses WHERE id=%s FOR UPDATE",(bid,))
+        if not core.manages(actor,row):
+            body.timezone = row["timezone"]  # clients only choose notifications; the account manager sets the timezone
         conn.execute("UPDATE businesses SET timezone=%s,notifications=%s WHERE id=%s",(body.timezone,body.notifications,bid))
         cfg = conn.execute("SELECT settings FROM ai_configs WHERE business_id=%s FOR UPDATE",(bid,)).fetchone()
         conn.execute("UPDATE ai_configs SET next_run_at=%s WHERE business_id=%s",
@@ -220,26 +420,35 @@ def settings(bid: int,body: Settings,request: Request):
 def list_members(bid: int,request: Request):
     with core.db() as conn:
         core.tenant(conn,request,bid)
-        return conn.execute("SELECT u.id,u.email,u.name,m.role FROM members m JOIN users u ON u.id=m.user_id WHERE business_id=%s ORDER BY u.name",
+        return conn.execute("SELECT u.id,u.email,u.name,m.role,u.activated_at IS NOT NULL AS active FROM members m JOIN users u ON u.id=m.user_id WHERE business_id=%s ORDER BY u.name",
                             (bid,)).fetchall()
 
 
 @app.post("/api/businesses/{bid}/members")
 def add_member(bid: int,body: Member,request: Request):
     with core.db() as conn:
-        _,actor = core.tenant(conn,request,bid,owner=True)
-        row = conn.execute("SELECT id FROM users WHERE email=%s",(body.email.lower(),)).fetchone()
-        if not row:
-            raise HTTPException(404,"This collaborator must first register a Postroom account.")
+        _,actor = core.tenant(conn,request,bid,admin=True)
+        core.rate_limit(f"invite:{actor['id']}",30,3600)
+        row,link = core.invite_user(conn,body.email,body.name or body.email.split("@")[0],actor["id"])
         conn.execute("INSERT INTO members VALUES (%s,%s,'editor') ON CONFLICT DO NOTHING",(bid,row["id"]))
         core.audit(conn,bid,"team.member_added",actor["id"],member_id=row["id"])
+    return {"ok":True,"link":link}
+
+
+@app.put("/api/businesses/{bid}/sections")
+def hide_sections(bid: int,body: Sections,request: Request):
+    """Turns sections off for a client. Set by the account manager; hiding never stops safety work such as ad caps."""
+    with core.db() as conn:
+        _,actor = core.tenant(conn,request,bid,admin=True)
+        conn.execute("UPDATE businesses SET hidden_sections=%s WHERE id=%s",(body.hidden,bid))
+        core.audit(conn,bid,"business.sections_updated",actor["id"],hidden=body.hidden)
     return {"ok":True}
 
 
 @app.delete("/api/businesses/{bid}/members/{uid}")
 def remove_member(bid: int,uid: int,request: Request):
     with core.db() as conn:
-        _,actor = core.tenant(conn,request,bid,owner=True)
+        _,actor = core.tenant(conn,request,bid,admin=True)
         conn.execute("DELETE FROM members WHERE business_id=%s AND user_id=%s AND role='editor'",(bid,uid))
         core.audit(conn,bid,"team.member_removed",actor["id"],member_id=uid)
     return {"ok":True}
@@ -248,7 +457,7 @@ def remove_member(bid: int,uid: int,request: Request):
 @app.put("/api/businesses/{bid}/ai")
 def configure_ai(bid: int,body: AIConfig,request: Request):
     with core.db() as conn:
-        _,actor = core.tenant(conn,request,bid,owner=True)
+        _,actor = core.tenant(conn,request,bid,admin=True)
         row = conn.execute("SELECT timezone FROM businesses WHERE id=%s FOR SHARE",(bid,)).fetchone()
         conn.execute("UPDATE ai_configs SET settings=%s,next_run_at=%s WHERE business_id=%s",
                      (Jsonb(body.model_dump()),next_run(body,row["timezone"]),bid))
@@ -275,7 +484,7 @@ def ai_health_draft(bid: int,body: AIConfig,request: Request):
 
 def check_ai(bid,request,draft):
     with core.db() as conn:
-        _,actor = core.tenant(conn,request,bid)
+        _,actor = core.tenant(conn,request,bid,admin=True)
         row = conn.execute(
             """SELECT c.settings,p.reference_id FROM ai_configs c JOIN profiles p USING (business_id)
                WHERE business_id=%s""",(bid,)
@@ -351,21 +560,24 @@ def edit_post(bid: int,pid: int,body: PostEdit,request: Request):
 
 @app.post("/api/businesses/{bid}/posts/{pid}/approve")
 @app.post("/api/businesses/{bid}/posts/{pid}/reject")
-def decide_post(bid: int,pid: int,body: Revision,request: Request):
+def decide_post(bid: int,pid: int,body: Decision,request: Request):
     with core.db() as conn:
         _,actor = core.tenant(conn,request,bid)
         decision = "approve" if request.url.path.endswith("/approve") else "reject"
-        return workflow.decide(conn,workflow.post_row(conn,bid,pid,True),body.revision,decision,actor["id"])
+        return workflow.decide(conn,workflow.post_row(conn,bid,pid,True),body.revision,decision,actor["id"],body.reason)
 
 
 @app.post("/api/businesses/{bid}/posts/{pid}/regenerate/{mode}",status_code=202)
-def regenerate_post(bid: int,pid: int,mode: str,body: Revision,request: Request):
-    if mode not in {"caption","image"}:
+def regenerate_post(bid: int,pid: int,mode: str,body: Regenerate,request: Request):
+    if mode not in {"caption","image","carousel"}:
         raise HTTPException(404,"Generation mode does not exist.")
     with core.db() as conn:
         _,actor = core.tenant(conn,request,bid)
         core.rate_limit(f"generate:{actor['id']}",20,3600)
-        return workflow.queue_regeneration(conn,workflow.post_row(conn,bid,pid,True),mode,body.revision,actor["id"])
+        row = workflow.post_row(conn,bid,pid,True)
+        if mode == "carousel" and row["platform"] == "google_business":
+            raise HTTPException(422,"Google Business Profile posts have one image.")
+        return workflow.queue_regeneration(conn,row,mode,body.revision,actor["id"],body.instructions)
 
 
 @app.delete("/api/businesses/{bid}/posts/{pid}")
@@ -384,7 +596,7 @@ def delete_post(bid: int,pid: int,revision: int,request: Request):
 
 @app.post("/api/businesses/{bid}/media/{kind}",status_code=201)
 def upload_media(bid: int,kind: str,request: Request,file: UploadFile = File(...)):
-    if kind not in {"creative","logo","reference"}:
+    if kind not in {"creative","logo","reference","library"}:
         raise HTTPException(404,"Unknown media type.")
     with core.db() as conn:
         _,actor = core.tenant(conn,request,bid)
@@ -393,7 +605,9 @@ def upload_media(bid: int,kind: str,request: Request,file: UploadFile = File(...
             image = media.decode_image(file.file.read(media.LIMIT+1))
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
-        item = media.write_media(conn,bid,kind,image,{"engine":"upload"})
+        item = media.write_media(conn,bid,kind,image,{"engine":"upload","name":(file.filename or "")[-120:]})
+        if kind == "library":
+            conn.execute("UPDATE media SET label=%s WHERE id=%s",(os.path.splitext(file.filename or "")[0][:120],item["id"]))
         if kind in {"logo","reference"}:
             field = "logo_id" if kind=="logo" else "reference_id"
             conn.execute(f"UPDATE profiles SET {field}=%s WHERE business_id=%s",(item["id"],bid))
@@ -427,7 +641,7 @@ def read_notifications(bid: int,request: Request):
 
 @app.post("/api/businesses/{bid}/oauth/{provider}")
 def oauth_start(bid: int,provider: str,request: Request):
-    if provider not in core.PLATFORMS and provider not in ads.PROVIDERS:
+    if provider not in core.ALL_PLATFORMS and provider not in ads.PROVIDERS:
         raise HTTPException(404,"Unknown platform.")
     with core.db() as conn:
         _,actor = core.tenant(conn,request,bid,owner=True)
@@ -526,12 +740,14 @@ def save_choice(bid: int,choice: int,body: Choice,request: Request):
         access = cipher.encrypt(item["token"].encode()).decode()
         refresh = cipher.encrypt(item["refresh_token"].encode()).decode() if item["refresh_token"] else None
         account = conn.execute(
-            """INSERT INTO accounts(business_id,platform,external_id,label,token,refresh_token,expires_at,scopes,is_default)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            """INSERT INTO accounts(business_id,platform,external_id,label,token,refresh_token,expires_at,scopes,is_default,meta_user_id)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                ON CONFLICT (business_id,platform,external_id) DO UPDATE SET label=excluded.label,token=excluded.token,
                  refresh_token=excluded.refresh_token,expires_at=excluded.expires_at,scopes=excluded.scopes,
-                 is_default=(accounts.is_default OR excluded.is_default),status='connected' RETURNING id""",
-            (bid,provider,item["external_id"],item["label"],access,refresh,item["expires_at"],item["scopes"],is_default)
+                 is_default=(accounts.is_default OR excluded.is_default),status='connected',
+                 meta_user_id=excluded.meta_user_id RETURNING id""",
+            (bid,provider,item["external_id"],item["label"],access,refresh,item["expires_at"],item["scopes"],is_default,
+             item.get("owner_id",""))
         ).fetchone()
         conn.execute("DELETE FROM oauth_choices WHERE id=%s",(choice,))
         core.audit(conn,bid,"account.connected",actor["id"],account_id=account["id"],provider=provider)
@@ -562,7 +778,7 @@ def manage_account(bid: int,aid: int,action: str,request: Request):
 @app.get("/api/businesses/{bid}/analytics")
 def analytics(bid: int,request: Request):
     with core.db() as conn:
-        core.tenant(conn,request,bid)
+        core.tenant(conn,request,bid,feature="analytics")
         return conn.execute(
             """SELECT p.id,p.platform,p.topic,p.published_at,p.external_id,m.values,m.collected_at
               FROM posts p LEFT JOIN metrics m ON m.post_id=p.id
@@ -573,7 +789,7 @@ def analytics(bid: int,request: Request):
 @app.post("/api/businesses/{bid}/analytics/{pid}")
 def refresh_metrics(bid: int,pid: int,request: Request):
     with core.db() as conn:
-        _,actor = core.tenant(conn,request,bid)
+        _,actor = core.tenant(conn,request,bid,feature="analytics")
         post = workflow.post_row(conn,bid,pid)
         if post["status"]!="published":
             raise HTTPException(409,"Metrics are available after publication.")

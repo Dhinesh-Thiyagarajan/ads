@@ -19,6 +19,12 @@ TwoByte Ads uses the official OAuth authorization-code flows. Add the server-onl
 3. For Facebook Pages, authorize `pages_show_list`, `pages_read_engagement`, `pages_manage_posts`, and, for comment replies, `pages_read_user_content` and `pages_manage_engagement`. The Facebook user must have publishing access to the destination Page.
 4. For Instagram, link a professional Business or Creator account to a Facebook Page. Grant `pages_show_list`, `pages_read_engagement`, `instagram_basic`, `instagram_content_publish`, and `instagram_manage_comments`. Set `PUBLIC_MEDIA_ORIGIN` to a public HTTPS origin that forwards only `/public/media/*` to this app. Meta must be able to download the signed JPEG URLs from its servers. TwoByte Ads checks media container readiness before publishing a single image or an image carousel.
 5. Choose the eligible account in Social accounts. Meta credentials are exchanged for a long-lived user token before Page discovery. The application stores the Page credentials and prompts reauthorization when the provider rejects them.
+6. In the app's settings, fill in the URLs Meta requires for review:
+   - Privacy policy: `${APP_ORIGIN}/privacy`; terms of service: `${APP_ORIGIN}/terms` (company details come from `LEGAL_NAME`, `LEGAL_ADDRESS`, `SUPPORT_EMAIL`).
+   - Deauthorize callback: `${APP_ORIGIN}/api/webhooks/meta/deauthorize`.
+   - Data deletion request callback: `${APP_ORIGIN}/api/webhooks/meta/data-deletion`. Both check Meta's signed request with `META_APP_SECRET`, disconnect the Pages and Instagram accounts that Facebook user connected, and delete their tokens. Meta shows the user a confirmation code and a status page.
+   - Webhooks (optional): `${APP_ORIGIN}/api/webhooks/meta` with `META_WEBHOOK_VERIFY_TOKEN`.
+7. Importing past posts (Social accounts → **Import past posts**) uses the same permissions: `pages_read_engagement` for Facebook and `instagram_basic` for Instagram. Videos and Reels are skipped.
 
 Public Instagram delivery only exposes media through a time-limited signature. A public OAuth callback origin and HTTPS proxy depend on your platform settings and hosting. No proxy or tunnel was provisioned as part of local setup.
 

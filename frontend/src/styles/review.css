@@ -1,0 +1,18 @@
+/* ---------- One-tap review page (opened from WhatsApp) ---------- */
+.review-page{min-height:100vh;background:var(--background)}
+.review-page header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line);background:var(--paper)}
+.review-page header span{font-weight:650}
+.review-page main{max-width:560px;margin:0 auto;padding:18px 14px 40px;display:grid;gap:14px}
+.review-page h1{font-size:1.45rem;margin:4px 0 0}
+.review-item{overflow:hidden}
+.review-image{position:relative;background:#eef0f5}
+.review-image img{display:block;width:100%;height:auto}
+.slide-dots{position:absolute;left:0;right:0;bottom:8px;display:flex;justify-content:center;align-items:center;gap:6px;color:#fff}
+.slide-dots button{width:9px;height:9px;padding:0;border-radius:50%;border:0;background:rgba(255,255,255,.55);cursor:pointer}
+.slide-dots button.on{background:#fff}
+.review-body{display:grid;gap:10px;padding:14px}
+.review-body h2{margin:0;font-size:1.1rem}
+.review-body .caption{white-space:pre-wrap;margin:0}
+.review-actions{display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px}
+.review-actions button{justify-content:center;min-height:46px}
+.review-page .small{font-size:.8rem}
