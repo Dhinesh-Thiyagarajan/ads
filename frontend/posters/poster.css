@@ -6,42 +6,46 @@ html, body { width:100%; height:100%; margin:0; overflow:hidden; }
   --night:color-mix(in srgb,var(--brand) 42%,#080d1e);
   --tint:color-mix(in srgb,var(--brand) 10%,#fffcf1);
   --spot:color-mix(in srgb,var(--accent) 76%,#f8cb62);
-  background:var(--paper); color:var(--ink); font-family:Arial,"Helvetica Neue",sans-serif;
+  background:var(--paper); color:var(--ink); font-family:var(--font,Arial,"Helvetica Neue",sans-serif);
+}
+.counter {
+  position:absolute; right:5%; top:5%; z-index:4; padding:.8cqmin 1.6cqmin; border-radius:4cqmin;
+  background:var(--night); color:#fff; font-size:2.6cqmin; font-weight:750; letter-spacing:.02em;
 }
 header {
   position:absolute; left:6.2%; top:4.5%; width:80%; height:8%; z-index:3;
-  display:flex; align-items:center; gap:1.7cqw; font-size:3.1cqw; font-weight:750;
+  display:flex; align-items:center; gap:1.7cqmin; font-size:3.1cqmin; font-weight:750;
   letter-spacing:-.04em; line-height:1.02; overflow-wrap:anywhere;
 }
 header > span { max-width:75%; }
 .mark {
-  min-width:6.8cqw; height:min(6.8cqw,100%); display:grid; place-items:center; flex:none;
+  min-width:6.8cqmin; height:min(6.8cqmin,100%); display:grid; place-items:center; flex:none;
 }
-.logo { display:block; width:auto; max-width:19cqw; height:100%; max-height:6.8cqw; object-fit:contain; }
+.logo { display:block; width:auto; max-width:19cqmin; height:100%; max-height:6.8cqmin; object-fit:contain; }
 .monogram {
-  display:grid; place-items:center; width:6.8cqw; height:6.8cqw; border-radius:1.15cqw;
-  background:var(--night); color:#fff; font-size:2.7cqw; font-weight:800; letter-spacing:-.07em;
+  display:grid; place-items:center; width:6.8cqmin; height:6.8cqmin; border-radius:1.15cqmin;
+  background:var(--night); color:#fff; font-size:2.7cqmin; font-weight:800; letter-spacing:-.07em;
 }
 .art,.art-fragment { position:absolute; overflow:hidden; background:#dfddd0; }
 .subject { width:100%; height:100%; display:block; object-fit:cover; object-position:center; }
 .geometry { position:absolute; pointer-events:none; }
-.copy { position:absolute; z-index:2; display:flex; flex-direction:column; justify-content:flex-end; gap:1.55cqw; }
+.copy { position:absolute; z-index:2; display:flex; flex-direction:column; justify-content:flex-end; gap:1.55cqmin; }
 h1,.support { flex-shrink:0; }
 h1 {
-  font-size:10.8cqw; line-height:.95; letter-spacing:-.073em; font-weight:850;
+  font-size:10.8cqmin; line-height:.95; letter-spacing:-.073em; font-weight:850;
   margin:0; overflow-wrap:normal; text-wrap:balance;
 }
-.support { font-size:3.2cqw; line-height:1.15; margin:0; overflow-wrap:anywhere; }
+.support { font-size:3.2cqmin; line-height:1.15; margin:0; overflow-wrap:anywhere; }
 footer {
-  position:absolute; z-index:3; display:flex; align-items:center; gap:2.2cqw; min-width:0;
+  position:absolute; z-index:3; display:flex; align-items:center; gap:2.2cqmin; min-width:0;
   left:6.2%; width:87.6%; top:90%; height:7%; overflow-wrap:anywhere;
 }
 .cta {
-  padding:1.4cqw 2cqw; border-radius:.9cqw; background:var(--night); color:#fff; font-size:2.8cqw;
-  font-weight:700; display:flex; align-items:center; gap:1.4cqw; min-width:0; line-height:1.1;
+  padding:1.4cqmin 2cqmin; border-radius:.9cqmin; background:var(--night); color:#fff; font-size:2.8cqmin;
+  font-weight:700; display:flex; align-items:center; gap:1.4cqmin; min-width:0; line-height:1.1;
 }
 .cta span:first-child { min-width:0; }
-.contact { min-width:0; font-size:2.6cqw; font-weight:650; text-align:right; margin-left:auto; line-height:1.12; }
+.contact { min-width:0; font-size:2.6cqmin; font-weight:650; text-align:right; margin-left:auto; line-height:1.12; }
 
 /* Illustrated education campaign with inset artwork and a geometric print border. */
 .illustrated { background:#f8f2e5; }
@@ -52,11 +56,11 @@ footer {
 }
 .illustrated::after {
   content:""; position:absolute; width:37%; height:34%; right:-14%; top:-16%;
-  transform:rotate(-19deg); border:3cqw solid var(--spot);
+  transform:rotate(-19deg); border:3cqmin solid var(--spot);
 }
 .illustrated .copy { left:6.2%; width:84%; top:13%; height:27%; color:var(--night); }
-.illustrated h1 { font-size:11.3cqw; }
-.illustrated .art { left:6.2%; right:6.2%; top:44%; bottom:12%; border:1cqw solid #f8f2e5; border-radius:1.65cqw; }
+.illustrated h1 { font-size:11.3cqmin; }
+.illustrated .art { left:6.2%; right:6.2%; top:44%; bottom:12%; border:1cqmin solid #f8f2e5; border-radius:1.65cqmin; }
 .illustrated .art .subject { object-position:50% 52%; }
 .illustrated footer { color:white; }
 .illustrated .cta { background:var(--spot); color:#1a2131; }
@@ -64,28 +68,28 @@ footer {
 /* High-contrast split announcement with the artwork in its own vertical column. */
 .split { background:var(--tint); }
 .split .geometry { inset:0 0 0 54%; background:var(--brand); }
-.split .art { left:48%; right:0; top:13%; bottom:0; border-radius:20cqw 0 0 0; border-left:1cqw solid var(--spot); }
-.split .copy { left:6.2%; width:43%; top:18%; height:60%; justify-content:center; background:var(--tint); padding-right:1.2cqw; }
-.split h1 { font-size:9.6cqw; text-wrap:wrap; }
-.split footer { width:42%; top:83%; height:12%; flex-wrap:wrap; align-content:center; gap:1cqw; }
+.split .art { left:48%; right:0; top:13%; bottom:0; border-radius:20cqmin 0 0 0; border-left:1cqmin solid var(--spot); }
+.split .copy { left:6.2%; width:43%; top:18%; height:60%; justify-content:center; background:var(--tint); padding-right:1.2cqmin; }
+.split h1 { font-size:9.6cqmin; text-wrap:wrap; }
+.split footer { width:42%; top:83%; height:12%; flex-wrap:wrap; align-content:center; gap:1cqmin; }
 .split .contact { margin:0; text-align:left; }
 
 /* Editorial typography with a picture story and a visible masthead rule. */
 .editorial { background:#fffaf0; }
-.editorial header { width:87.6%; border-bottom:.27cqw solid var(--brand); height:8.8%; padding-bottom:1.05cqw; }
+.editorial header { width:87.6%; border-bottom:.27cqmin solid var(--brand); height:8.8%; padding-bottom:1.05cqmin; }
 .editorial .copy { left:6.2%; width:87.6%; top:13%; height:28%; }
-.editorial h1 { font:700 11.4cqw/.88 Georgia,serif; letter-spacing:-.081em; color:var(--night); }
-.editorial .support { padding-left:1.4cqw; border-left:.44cqw solid var(--brand); }
+.editorial h1 { font:700 11.4cqmin/.88 Georgia,serif; letter-spacing:-.081em; color:var(--night); }
+.editorial .support { padding-left:1.4cqmin; border-left:.44cqmin solid var(--brand); }
 .editorial .art { left:6.2%; right:6.2%; top:45%; bottom:13%; }
-.editorial .geometry { inset:87% 6.2% auto; height:.25cqw; background:var(--brand); }
+.editorial .geometry { inset:87% 6.2% auto; height:.25cqmin; background:var(--brand); }
 .editorial .cta { background:none; color:var(--night); border:1px solid var(--brand); }
 
 /* Full-bleed subject with an opaque lower panel for reliable contrast. */
 .photographic .art { inset:0 0 34%; }
 .photographic .geometry { inset:66% 0 0; background:var(--night); }
-.photographic header { background:#fffaf0; width:max-content; max-width:87.6%; padding:.7cqw 2cqw .7cqw .7cqw; border-radius:1.1cqw; }
+.photographic header { background:#fffaf0; width:max-content; max-width:87.6%; padding:.7cqmin 2cqmin .7cqmin .7cqmin; border-radius:1.1cqmin; }
 .photographic .copy { left:6.2%; width:87.6%; top:67%; height:21%; color:white; justify-content:center; }
-.photographic h1 { font-size:8.9cqw; }
+.photographic h1 { font-size:8.9cqmin; }
 .photographic footer { color:white; }
 .photographic .cta { color:var(--ink); background:var(--spot); }
 
@@ -95,21 +99,21 @@ footer {
 .coaching .geometry { inset:77% 0 0; background:var(--night); }
 .coaching .geometry::before {
   content:""; position:absolute; inset:-26% -9% auto 56%; height:80%;
-  background:var(--spot); transform:rotate(-14deg); border-radius:1.6cqw;
+  background:var(--spot); transform:rotate(-14deg); border-radius:1.6cqmin;
 }
 .coaching .art {
-  left:50.4%; right:3%; top:18%; bottom:21%; border-radius:26cqw 26cqw 3cqw 3cqw;
-  border:.95cqw solid var(--spot); transform:rotate(2deg);
+  left:50.4%; right:3%; top:18%; bottom:21%; border-radius:26cqmin 26cqmin 3cqmin 3cqmin;
+  border:.95cqmin solid var(--spot); transform:rotate(2deg);
 }
 .coaching .art .subject { object-position:50% 42%; transform:scale(1.14) rotate(-2deg); }
 .coaching .copy {
   left:6.2%; width:43.8%; top:19%; height:52%; justify-content:center;
-  padding:1.1cqw .3cqw 1.1cqw 0;
+  padding:1.1cqmin .3cqmin 1.1cqmin 0;
 }
-.coaching h1 { font-size:10cqw; color:var(--night); text-wrap:wrap; }
+.coaching h1 { font-size:10cqmin; color:var(--night); text-wrap:wrap; }
 .coaching .support {
   align-self:flex-start; max-width:98%; font-weight:700; background:var(--spot);
-  color:#1b2031; padding:1.45cqw; border-radius:.7cqw;
+  color:#1b2031; padding:1.45cqmin; border-radius:.7cqmin;
 }
 .coaching footer { top:83%; height:12%; color:white; }
 .coaching .cta { background:#fcf7e9; color:var(--night); }
@@ -120,59 +124,59 @@ footer {
   inset:0 0 0 43%; transform:skew(-11deg);
   background-color:color-mix(in srgb,var(--brand) 34%,var(--night));
   background-image:linear-gradient(#ffffff21 1px,transparent 1px),linear-gradient(90deg,#ffffff21 1px,transparent 1px);
-  background-size:5cqw 5cqw;
+  background-size:5cqmin 5cqmin;
 }
 .technology header .monogram { background:var(--spot); color:var(--night); }
 .technology .copy { left:6.2%; width:76%; top:14%; height:25%; }
-.technology h1 { font-size:10cqw; }
-.technology .art { left:13%; right:4.5%; top:43%; bottom:12%; border:.65cqw solid var(--spot); border-radius:1.55cqw; }
+.technology h1 { font-size:10cqmin; }
+.technology .art { left:13%; right:4.5%; top:43%; bottom:12%; border:.65cqmin solid var(--spot); border-radius:1.55cqmin; }
 .technology footer { color:white; }
 .technology .cta { background:var(--spot); color:var(--night); }
 
 /* Mixed-media spread with nested image crops and offset copy. */
 .collage { background:var(--spot); color:var(--night); }
 .collage .geometry { inset:17% -10% 12% 25%; transform:rotate(-8deg); background:#fff8eb; }
-.collage .art { left:34%; right:7%; top:18%; bottom:23%; transform:rotate(4deg); border:1cqw solid #fff8eb; }
-.collage .art-fragment { left:6%; width:29%; height:21%; top:18%; transform:rotate(-8deg); border:.8cqw solid #fff8eb; opacity:.92; }
+.collage .art { left:34%; right:7%; top:18%; bottom:23%; transform:rotate(4deg); border:1cqmin solid #fff8eb; }
+.collage .art-fragment { left:6%; width:29%; height:21%; top:18%; transform:rotate(-8deg); border:.8cqmin solid #fff8eb; opacity:.92; }
 .collage .art-fragment .subject { object-position:70% 56%; transform:scale(1.6); transform-origin:29% 66%; }
-.collage .copy { left:6.2%; width:78%; height:35%; top:48%; padding:2.05cqw; background:#fff8eb; justify-content:center; }
-.collage h1 { font-size:9.6cqw; }
+.collage .copy { left:6.2%; width:78%; height:35%; top:48%; padding:2.05cqmin; background:#fff8eb; justify-content:center; }
+.collage h1 { font-size:9.6cqmin; }
 .collage footer { color:var(--night); }
 
 /* Minimal premium corporate grid with a narrow, color-anchored image column. */
 .corporate { background:#f4f3ef; }
-.corporate header { border-bottom:.22cqw solid #bcc1cb; width:87.6%; padding-bottom:1cqw; }
+.corporate header { border-bottom:.22cqmin solid #bcc1cb; width:87.6%; padding-bottom:1cqmin; }
 .corporate .geometry { inset:17% 6.2% 13% 53%; background:var(--brand); }
 .corporate .art { left:56%; right:6.2%; top:17%; bottom:16.5%; }
-.corporate .copy { left:6.2%; width:44%; top:19%; height:64%; padding-right:.9cqw; justify-content:center; }
-.corporate h1 { font:700 8.7cqw/.98 Georgia,serif; text-wrap:wrap; color:var(--night); }
-.corporate .support { font-size:3.15cqw; }
-.corporate footer { border-top:.22cqw solid #bcc1cb; padding-top:.7cqw; }
+.corporate .copy { left:6.2%; width:44%; top:19%; height:64%; padding-right:.9cqmin; justify-content:center; }
+.corporate h1 { font:700 8.7cqmin/.98 Georgia,serif; text-wrap:wrap; color:var(--night); }
+.corporate .support { font-size:3.15cqmin; }
+.corporate footer { border-top:.22cqmin solid #bcc1cb; padding-top:.7cqmin; }
 
 /* Learning graphic with a rule grid and information strip. */
 .infographic { background:#f0f6f2; color:var(--night); }
 .infographic .geometry {
   inset:12% 0 0; background-image:linear-gradient(#1b365821 1px,transparent 1px),
-    linear-gradient(90deg,#1b365821 1px,transparent 1px); background-size:4.6cqw 4.6cqw;
+    linear-gradient(90deg,#1b365821 1px,transparent 1px); background-size:4.6cqmin 4.6cqmin;
   mask-image:linear-gradient(90deg,#000,transparent 90%);
 }
 .infographic .copy { left:6.2%; width:83%; top:15%; height:25%; }
-.infographic h1 { font-size:10.6cqw; }
-.infographic .support { border-left:.5cqw solid var(--brand); padding-left:1.6cqw; }
-.infographic .art { left:9%; right:9%; top:44%; bottom:13%; border:.55cqw solid var(--brand); outline:1.2cqw solid #f0f6f2; }
+.infographic h1 { font-size:10.6cqmin; }
+.infographic .support { border-left:.5cqmin solid var(--brand); padding-left:1.6cqmin; }
+.infographic .art { left:9%; right:9%; top:44%; bottom:13%; border:.55cqmin solid var(--brand); outline:1.2cqmin solid #f0f6f2; }
 .infographic footer { background:#f0f6f2; }
 
 /* Short landscape exports have a side-by-side reading order. */
 @media (min-aspect-ratio: 6/5) {
-  .poster header { left:5%; top:5%; height:11%; width:90%; font-size:2.6cqw; }
-  .poster .mark, .poster .monogram { height:5cqw; width:5cqw; }
-  .poster .logo { max-height:5cqw; }
+  .poster header { left:5%; top:5%; height:11%; width:90%; font-size:2.6cqmin; }
+  .poster .mark, .poster .monogram { height:5cqmin; width:5cqmin; }
+  .poster .logo { max-height:5cqmin; }
   .poster .geometry { inset:0 0 0 57%; transform:none; border:0; }
-  .poster .art { left:57%; right:4%; top:17%; bottom:10%; transform:none; border-radius:1.3cqw; }
+  .poster .art { left:57%; right:4%; top:17%; bottom:10%; transform:none; border-radius:1.3cqmin; }
   .poster .art-fragment { display:none; }
   .poster .copy { left:5%; top:22%; width:48%; height:54%; padding:0; background:transparent; justify-content:center; }
-  .poster h1 { font-size:7.1cqw; text-wrap:wrap; }
-  .poster .support { font-size:2.6cqw; }
+  .poster h1 { font-size:7.1cqmin; text-wrap:wrap; }
+  .poster .support { font-size:2.6cqmin; }
   .poster footer { left:5%; top:82%; height:14%; width:48%; padding:0; border:0; }
   .photographic { background:var(--night); color:#fff; }
   .photographic header { color:var(--night); width:max-content; }

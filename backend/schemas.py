@@ -7,9 +7,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from .core import PLATFORMS
+from .core import PLATFORMS, SECTIONS
 
-Platform = Literal["linkedin", "instagram", "facebook"]
+Platform = Literal["linkedin", "instagram", "facebook", "google_business"]
 
 CreativeDirection = Literal[
     "illustrated", "split", "editorial", "photographic", "coaching",
@@ -25,6 +25,8 @@ class Input(BaseModel):
 class Login(Input):
     email: str = Field(min_length=3, max_length=254)
     password: Annotated[str, StringConstraints(strip_whitespace=False)] = Field(min_length=1, max_length=256)
+    # Six-digit code from an authenticator app, for accounts with two-factor sign-in turned on.
+    code: str | None = Field(default=None, max_length=10)
 
     @field_validator("email")
     @classmethod
@@ -32,6 +34,10 @@ class Login(Input):
         if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
             raise ValueError("Enter an email address.")
         return value.lower()
+
+
+class TwoFactorCode(Input):
+    code: str = Field(min_length=6, max_length=10)
 
 
 class Register(Login):
@@ -54,7 +60,7 @@ class Profile(Input):
     secondary: str = Field(default="#f6e7db", pattern=r"^#[0-9a-fA-F]{6}$")
     goals: str = Field(min_length=3, max_length=1000)
     verified_claims: str = Field(default="", max_length=2200)
-    platforms: list[Platform] = Field(default_factory=lambda: list(PLATFORMS), min_length=1, max_length=3)
+    platforms: list[Platform] = Field(default_factory=lambda: list(PLATFORMS), min_length=1, max_length=4)
 
     @field_validator("platforms")
     @classmethod
@@ -116,6 +122,8 @@ class AIConfig(Input):
     custom_days: list[int] = Field(default_factory=lambda: [0, 2, 4], max_length=7)
     run_hour: int = Field(default=9, ge=0, le=23)
     batch_size: int = Field(default=5, ge=1, le=14)
+    # Every Nth planned post becomes a carousel of 3 to 6 slides (0 turns carousels off).
+    carousel_every: int = Field(default=0, ge=0, le=10)
 
     @field_validator("ollama_url", "image_url", "server_url")
     @classmethod
@@ -146,6 +154,47 @@ class Settings(Input):
 
 class Member(Input):
     email: str = Field(min_length=3, max_length=254)
+    name: str = Field(default="", max_length=120)
+
+    @field_validator("email")
+    @classmethod
+    def valid_email(cls, value):
+        return Login.valid_email(value)
+
+
+class ClientCreate(Input):
+    company: str = Field(min_length=2, max_length=120)
+    owner_name: str = Field(min_length=1, max_length=120)
+    owner_email: str = Field(min_length=3, max_length=254)
+    pack: Literal["basic", "max"]
+
+    @field_validator("owner_email")
+    @classmethod
+    def valid_email(cls, value):
+        return Login.valid_email(value)
+
+
+class ClientUpdate(Input):
+    pack: Literal["basic", "max"] | None = None
+    status: Literal["active", "suspended"] | None = None
+    learning_every_posts: int | None = Field(default=None, ge=3, le=50)
+
+
+class Sections(Input):
+    hidden: list[Literal[SECTIONS]] = Field(default_factory=list, max_length=len(SECTIONS))
+
+    @field_validator("hidden")
+    @classmethod
+    def unique(cls, value):
+        return list(dict.fromkeys(value))
+
+
+class LinkToken(Input):
+    token: str = Field(min_length=20, max_length=200)
+
+
+class SetupPassword(LinkToken):
+    password: Annotated[str, StringConstraints(strip_whitespace=False)] = Field(min_length=12, max_length=256)
 
 
 class Plan(Input):
@@ -189,6 +238,67 @@ class Revision(Input):
     revision: int = Field(ge=1)
 
 
+class Decision(Revision):
+    # Why a draft was rejected; recent reasons are given to refinement.
+    reason: str = Field(default="", max_length=500)
+
+
+class Regenerate(Revision):
+    # What to change, in the client's words ("make it shorter", "mention the weekend batch").
+    instructions: str = Field(default="", max_length=500)
+
+
+class Reschedule(Revision):
+    scheduled_at: datetime
+
+
+class PostRef(Revision):
+    id: int = Field(ge=1)
+
+
+class BulkDecision(Input):
+    decision: Literal["approve", "reject"]
+    posts: list[PostRef] = Field(min_length=1, max_length=50)
+    reason: str = Field(default="", max_length=500)
+
+
+class ReviewDecision(Input):
+    token: str = Field(min_length=20, max_length=100)
+    post_id: int = Field(ge=1)
+    revision: int = Field(ge=1)
+    decision: Literal["approve", "reject", "change"]
+    reason: str = Field(default="", max_length=500)
+
+
+class WhatsApp(Input):
+    whatsapp: str = Field(default="", max_length=20)
+    whatsapp_alerts: bool = False
+
+    @field_validator("whatsapp")
+    @classmethod
+    def phone(cls, value):
+        digits = re.sub(r"[\s()-]", "", value)
+        if digits and not re.fullmatch(r"\+?\d{10,15}", digits):
+            raise ValueError("enter a mobile number with country code, such as +91 98765 43210")
+        if digits and not digits.startswith("+"):
+            digits = "+91" + digits[-10:] if len(digits) == 10 else "+" + digits
+        return digits
+
+
+class BrandKit(Input):
+    # Poster typefaces that every rendering server has, so nothing needs installing.
+    font: Literal["sans", "serif", "rounded", "condensed"] = "sans"
+    # Where poster artwork comes from: AI images, the client's photo library (AI when it is empty), or half and half.
+    artwork: Literal["ai", "library", "mixed"] = "ai"
+    default_cta: str = Field(default="", max_length=60)
+    show_contact: bool = True
+
+
+class MediaLabel(Input):
+    label: str = Field(default="", max_length=120)
+    archived: bool = False
+
+
 class Choice(Input):
     choice: int = Field(ge=0, le=499)
 
@@ -206,7 +316,8 @@ class GrowthSettings(Input):
     comment_sync_minutes: int = Field(default=10, ge=5, le=240)
     comment_window_days: int = Field(default=14, ge=1, le=60)
     learning_enabled: bool = True
-    learning_days: int = Field(default=7, ge=1, le=30)
+    # Refine after this many new posts that are old enough to have settled engagement.
+    learning_every_posts: int = Field(default=10, ge=3, le=50)
     # 0 disables paid promotion until the owner sets a cap.
     ads_monthly_cap: float = Field(default=0, ge=0, le=10_000_000)
     ads_max_daily_budget: float = Field(default=0, ge=0, le=1_000_000)

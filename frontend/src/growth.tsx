@@ -2,7 +2,7 @@ import {ArrowRight, Ban, CheckCircle2, ExternalLink, FlaskConical, Lightbulb, Me
 import {useCallback, useEffect, useState, type ReactNode} from 'react';
 import {adProviderName, api, commentCategoryName, dateInput, errorMessage, money, platformName, root, timeLabel, zonedISO,
   type AdAccount, type AdProvider, type Campaign, type CampaignStatus, type CommentCategory, type CommentStatus, type GrowthSettings,
-  type GuidanceVersion, type Platform, type RankedPost, type Snapshot, type SocialComment} from './data';
+  type GuidanceVersion, type Platform, type RankedPost, type Snapshot, type SocialComment,canManage} from './data';
 import {Empty, PageTitle, PlatformLabel} from './common';
 
 function Feedback({error,success}:{error?:string;success?:string}) {
@@ -30,7 +30,7 @@ function useAction(after?:()=>Promise<void>) {
 const lines=(text:string)=>text.split('\n').map(item=>item.trim()).filter(Boolean);
 const csv=(text:string)=>text.split(',').map(item=>item.trim()).filter(Boolean);
 
-function SettingsForm({bid,settings,owner,children,refresh}:{bid:number;settings:GrowthSettings;owner:boolean;refresh:()=>Promise<void>;
+export function SettingsForm({bid,settings,owner,children,refresh}:{bid:number;settings:GrowthSettings;owner:boolean;refresh:()=>Promise<void>;
   children:(value:GrowthSettings,set:(next:GrowthSettings)=>void)=>ReactNode}) {
   const [value,setValue]=useState(settings);
   const {busy,error,success,run}=useAction(refresh);
@@ -40,6 +40,29 @@ function SettingsForm({bid,settings,owner,children,refresh}:{bid:number;settings
     <Feedback error={error} success={success}/>
     {owner&&<button className="button" disabled={busy}>Save settings</button>}
   </form>;
+}
+
+/** Automatic reply rules. Set by the account manager. */
+export function ReplyFields({value,set}:{value:GrowthSettings;set:(next:GrowthSettings)=>void}) {
+  return <div className="form-grid">
+    <label className="check-label"><input type="checkbox" checked={value.auto_reply} onChange={e=>set({...value,auto_reply:e.target.checked})}/> Answer automatically</label>
+    <fieldset><legend>Categories answered without review</legend><div className="actions">{(['praise','doubt'] as const).map(key=>
+      <label className="check-label" key={key}><input type="checkbox" checked={value.auto_reply_categories.includes(key)}
+        onChange={e=>set({...value,auto_reply_categories:e.target.checked?[...value.auto_reply_categories,key]:value.auto_reply_categories.filter(k=>k!==key)})}/>{commentCategoryName[key]}</label>)}</div></fieldset>
+    <label>Minimum confidence (0.5–1)<input type="number" min={.5} max={1} step={.05} value={value.min_confidence} onChange={e=>set({...value,min_confidence:+e.target.value})}/></label>
+    <label>Automatic replies per hour<input type="number" min={0} max={200} value={value.max_auto_replies_per_hour} onChange={e=>set({...value,max_auto_replies_per_hour:+e.target.value})}/></label>
+    <label>Check for comments every (minutes)<input type="number" min={5} max={240} value={value.comment_sync_minutes} onChange={e=>set({...value,comment_sync_minutes:+e.target.value})}/></label>
+    <label>Watch posts for (days)<input type="number" min={1} max={60} value={value.comment_window_days} onChange={e=>set({...value,comment_window_days:+e.target.value})}/></label>
+    <small className="muted full">Registration, pricing and complaint comments always wait for the client's approval. Spam is hidden and never answered.</small>
+  </div>;
+}
+
+/** How often the learned guidance is refined. Set by the account manager. */
+export function RefinementFields({value,set}:{value:GrowthSettings;set:(next:GrowthSettings)=>void}) {
+  return <div className="form-grid">
+    <label className="check-label"><input type="checkbox" checked={value.learning_enabled} onChange={e=>set({...value,learning_enabled:e.target.checked})}/> Refine guidance automatically</label>
+    <label>Refine after every (posts)<input type="number" min={3} max={50} value={value.learning_every_posts} onChange={e=>set({...value,learning_every_posts:+e.target.value})}/></label>
+  </div>;
 }
 
 // ---------------- Comments ----------------
@@ -53,7 +76,7 @@ const commentStatusLabel: Record<CommentStatus,[string,string]> = {
 export function Comments({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>}) {
   type Data={comments:SocialComment[];counts:Record<string,number>;settings:GrowthSettings;sandbox:boolean;
     posts:{id:number;topic:string;platform:Platform;status:string}[];synced_at:string|null;last_error:string|null};
-  const bid=snap.business.id, owner=snap.business.role==='owner';
+  const bid=snap.business.id, owner=canManage(snap.business);
   const {data,error,load}=usePoll<Data>(root(bid)+'/comments');
   const [tab,setTab]=useState<string>('needs');
   const [drafts,setDrafts]=useState<Record<number,string>>({});
@@ -61,10 +84,12 @@ export function Comments({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>
   const [test,setTest]=useState({post_id:0,author:'Test visitor',message:''});
   if(!data)return <><PageTitle title="Comments" body="Loading comments…"/><Feedback error={error}/></>;
   const needs=(c:SocialComment)=>['awaiting_approval','failed'].includes(c.status);
-  const shown=data.comments.filter(c=>tab==='needs'?needs(c):tab==='all'?c.status!=='hidden':tab==='spam'?c.category==='spam':c.category===tab);
+  const shown=data.comments.filter(c=>tab==='needs'?needs(c):tab==='all'?c.status!=='hidden':tab==='messages'?c.kind==='message'&&c.status!=='hidden':tab==='spam'?c.category==='spam':c.category===tab);
+  const messages=data.comments.filter(c=>c.kind==='message'&&c.status!=='hidden').length;
   const tabs:[string,string,number][]=[['needs','Needs reply',data.comments.filter(needs).length],['all','All',data.comments.filter(c=>c.status!=='hidden').length],
+    ...(snap.messaging||messages?[['messages','Direct messages',messages] as [string,string,number]]:[]),
     ...(Object.keys(commentCategoryName) as CommentCategory[]).map(key=>[key,commentCategoryName[key],data.counts[key]??0] as [string,string,number])];
-  return <><PageTitle title="Comments" body="Comments on your Facebook and Instagram posts, sorted into categories. Praise and simple doubts are answered automatically; everything else waits for you."
+  return <><PageTitle title="Comments & messages" body={`Comments on your Facebook and Instagram posts${snap.messaging?', and direct messages,':''} sorted into categories. Praise and simple doubts are answered automatically; everything else waits for you.`}
     actions={<button className="button" onClick={()=>void load()}><RefreshCw size={16}/> Refresh</button>}/>
     <p className="muted small-note">{data.synced_at?`Checked for new comments ${timeLabel(data.synced_at,snap.business.timezone)}.`:'Comments are checked every few minutes once posts are published.'}
       {data.last_error&&<span className="warning-text"> Last problem: {data.last_error}</span>}</p>
@@ -76,7 +101,7 @@ export function Comments({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>
       const editable=['awaiting_approval','failed','skipped','hidden'].includes(c.status);
       return <article className="panel padded comment-card" key={c.id}>
         <div className="between"><div className="comment-meta"><PlatformLabel platform={c.platform}/><strong>{c.author||'Someone'}</strong>
-          <small>on “{c.topic}” · {timeLabel(c.commented_at,snap.business.timezone)}{c.is_test&&' · test comment'}</small></div>
+          <small>{c.kind==='message'?'Direct message':`on “${c.topic}”`} · {timeLabel(c.commented_at,snap.business.timezone)}{c.is_test&&' · test comment'}</small></div>
           <span className={'pill '+tone}><i/>{label}</span></div>
         <p className="comment-text">{c.message}</p>
         <div className="comment-tags">
@@ -97,18 +122,8 @@ export function Comments({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>
           </div>:null}
       </article>;})}</div>
       :<div className="panel"><Empty title="Nothing here" body={tab==='needs'?'No comments are waiting for you.':'Comments in this category will appear here.'}/></div>}
-    <details className="panel padded section-gap"><summary><strong>Reply settings</strong></summary>
-      <SettingsForm bid={bid} settings={data.settings} owner={owner} refresh={load}>{(value,set)=><div className="form-grid">
-        <label className="check-label"><input type="checkbox" checked={value.auto_reply} onChange={e=>set({...value,auto_reply:e.target.checked})}/> Answer automatically</label>
-        <fieldset><legend>Categories answered without review</legend><div className="actions">{(['praise','doubt'] as const).map(key=>
-          <label className="check-label" key={key}><input type="checkbox" checked={value.auto_reply_categories.includes(key)}
-            onChange={e=>set({...value,auto_reply_categories:e.target.checked?[...value.auto_reply_categories,key]:value.auto_reply_categories.filter(k=>k!==key)})}/>{commentCategoryName[key]}</label>)}</div></fieldset>
-        <label>Minimum confidence (0.5–1)<input type="number" min={.5} max={1} step={.05} value={value.min_confidence} onChange={e=>set({...value,min_confidence:+e.target.value})}/></label>
-        <label>Automatic replies per hour<input type="number" min={0} max={200} value={value.max_auto_replies_per_hour} onChange={e=>set({...value,max_auto_replies_per_hour:+e.target.value})}/></label>
-        <label>Check for comments every (minutes)<input type="number" min={5} max={240} value={value.comment_sync_minutes} onChange={e=>set({...value,comment_sync_minutes:+e.target.value})}/></label>
-        <label>Watch posts for (days)<input type="number" min={1} max={60} value={value.comment_window_days} onChange={e=>set({...value,comment_window_days:+e.target.value})}/></label>
-        <small className="muted full">Registration, pricing and complaint comments always wait for your approval. Spam is hidden and never answered.</small>
-      </div>}</SettingsForm></details>
+    {snap.ai.editable&&<details className="panel padded section-gap"><summary><strong>Reply settings</strong></summary>
+      <SettingsForm bid={bid} settings={data.settings} owner={owner} refresh={load}>{(value,set)=><ReplyFields value={value} set={set}/>}</SettingsForm></details>}
     {data.sandbox&&<form className="panel padded form-stack section-gap" onSubmit={e=>{e.preventDefault();
       void run(()=>api(root(bid)+'/comments/test','POST',test),'Test comment added. The AI sorts it shortly; with a local model this can take a minute or two.');setTest({...test,message:''});}}>
       <h2><FlaskConical size={18}/> Try it with a test comment</h2><p className="muted">Sandbox only: test comments are sorted and answered here, never posted anywhere.</p>
@@ -132,7 +147,7 @@ type AdsData={accounts:AdAccount[];campaigns:Campaign[];eligible_posts:{id:numbe
   month_spend:number|string;month_committed:number|string;settings:GrowthSettings;sandbox:boolean;providers:Record<AdProvider,boolean>};
 
 export function Ads({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>}) {
-  const bid=snap.business.id, owner=snap.business.role==='owner';
+  const bid=snap.business.id, owner=canManage(snap.business);
   const {data,error,load}=usePoll<AdsData>(root(bid)+'/ads',8000);
   const action=useAction(async()=>{await load();await refresh();});
   const params=new URLSearchParams(location.search);
@@ -276,23 +291,27 @@ function CampaignCard({c,snap,owner,after}:{c:Campaign;snap:Snapshot;owner:boole
 // ---------------- Insights ----------------
 
 export function Insights({snap}:{snap:Snapshot}) {
-  type Data={ranked:RankedPost[];versions:GuidanceVersion[];minimum:number;learned_at:string|null;settings:GrowthSettings};
-  const bid=snap.business.id, owner=snap.business.role==='owner', zone=snap.business.timezone;
+  type Data={ranked:RankedPost[];versions:GuidanceVersion[];minimum:number;learned_at:string|null;settings:GrowthSettings;
+    mature_posts:number;learned_posts:number;mature_days:number};
+  const bid=snap.business.id, owner=snap.ai.editable, zone=snap.business.timezone;
   const {data,error,load}=usePoll<Data>(root(bid)+'/insights',15000);
   const {busy,error:actionError,success,run}=useAction(load);
   const active=data?.versions.find(v=>v.active);
   const [guidance,setGuidance]=useState<string>();
   if(!data)return <><PageTitle title="Insights" body="Loading…"/><Feedback error={error}/></>;
   const top=data.ranked[0];
-  const enough=data.ranked.length>=data.minimum;
+  const enough=data.mature_posts>=data.minimum;
+  const every=data.settings.learning_every_posts;
+  // The first refinement needs a full batch; later ones need that many more settled posts.
+  const remaining=Math.max(every-(data.mature_posts-data.learned_posts),data.minimum-data.mature_posts,0);
   return <><PageTitle title="Insights" body="See which posts people liked most, and how that feedback is shaping new content."
-    actions={owner&&<button className="primary" disabled={busy||!enough} title={enough?'':`Needs ${data.minimum} published posts with metrics`}
+    actions={owner&&<button className="primary" disabled={busy||!enough} title={enough?'':`Needs ${data.minimum} published posts with metrics, at least ${data.mature_days} days old`}
       onClick={()=>void run(()=>api(root(bid)+'/insights/learn','POST'),'Analysis finished. New content will follow the updated guidance.')}>
       <Lightbulb size={16}/> {busy?'Analysing… up to a minute':'Analyse now'}</button>}/>
     <Feedback error={error||actionError} success={success}/>
     {top?<section className="panel padded top-post"><Trophy size={22}/><div><small>Top post</small><h2>{top.topic}</h2>
       <p>{top.likes.toLocaleString()} likes · {top.positive} positive comments · {top.comments} comments · {top.score}× a typical {platformName[top.platform]} post</p></div></section>
-      :<div className="panel"><Empty title="No performance data yet" body={`Metrics are collected automatically every few hours after posts are published. Learning starts once ${data.minimum} published posts have metrics.`}/></div>}
+      :<div className="panel"><Empty title="No performance data yet" body={`Metrics are collected automatically every few hours after posts are published. The first refinement runs once ${every} published posts are at least ${data.mature_days} days old.`}/></div>}
     {!!data.ranked.length&&<section className="panel section-gap"><div className="panel-head"><div><h2>Post performance</h2><p>Score compares each post with the typical post on the same platform. Positive comments count extra; negative ones count against.</p></div></div>
       <div className="table-wrap"><table className="rank-table"><thead><tr><th>#</th><th>Post</th><th>Likes</th><th>Comments</th><th>Positive</th><th>Negative</th><th>Score</th></tr></thead>
         <tbody>{data.ranked.slice(0,20).map((p,i)=><tr key={p.id}><td>{i+1}</td><td><PlatformLabel platform={p.platform}/> {p.topic}</td><td>{p.likes}</td><td>{p.comments}</td>
@@ -305,12 +324,15 @@ export function Insights({snap}:{snap:Snapshot}) {
       {owner&&guidance!==undefined&&guidance!==(active?.guidance??'')&&<button className="button" disabled={busy}
         onClick={()=>void run(async()=>{await api(root(bid)+'/insights/guidance','PUT',{guidance});setGuidance(undefined);},'Guidance saved.')}>Save guidance</button>}
     </section>
-    <details className="panel padded section-gap"><summary><strong>Learning settings</strong></summary>
-      <SettingsForm bid={bid} settings={data.settings} owner={owner} refresh={load}>{(value,set)=><div className="form-grid">
-        <label className="check-label"><input type="checkbox" checked={value.learning_enabled} onChange={e=>set({...value,learning_enabled:e.target.checked})}/> Update guidance automatically</label>
-        <label>Every (days)<input type="number" min={1} max={30} value={value.learning_days} onChange={e=>set({...value,learning_days:+e.target.value})}/></label>
-      </div>}</SettingsForm>
-      {data.learned_at&&<small className="muted">Last checked {timeLabel(data.learned_at,zone)}.</small>}</details>
+    <section className="panel padded form-stack section-gap"><h2>Refinement</h2>
+      <p className="muted">{data.settings.learning_enabled
+        ?remaining>0?`The guidance is refined after every ${every} posts. Next refinement after ${remaining} more published ${remaining===1?'post':'posts'}.`
+          :'A refinement is due and runs within a few minutes.'
+        :'Automatic refinement is off.'} Posts count once they are {data.mature_days} days old, when their likes and comments have mostly settled.
+        About one new post in five tries something different so weaker post types get a fair chance.</p>
+      {data.learned_at&&data.versions.some(v=>v.source==='learning')&&<small className="muted">Last refined {timeLabel(data.learned_at,zone)}.</small>}
+      {snap.ai.editable&&<details><summary><strong>Refinement settings</strong></summary>
+        <SettingsForm bid={bid} settings={data.settings} owner={owner} refresh={load}>{(value,set)=><RefinementFields value={value} set={set}/>}</SettingsForm></details>}</section>
     <section className="panel section-gap"><div className="panel-head"><div><h2>Change history</h2><p>Every change is kept. Restore any earlier version to undo.</p></div></div>
       {data.versions.length?data.versions.map(v=><div className="analytics-row version-row" key={v.id}><div className="version-tag">#{v.id}</div>
         <div><strong>{v.source==='learning'?'Learned from performance':v.source==='manual'?'Edited by hand':'Restored'}{v.active&&' · active'}</strong>

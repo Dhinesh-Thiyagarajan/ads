@@ -1,7 +1,11 @@
-import {ArrowLeft, ArrowRight, Check, ChevronRight, CircleAlert, ExternalLink, ImagePlus, RefreshCw, ShieldCheck, Trash2, Upload} from 'lucide-react';
+import {ArrowLeft, ArrowRight, Check, ChevronRight, CircleAlert, Download, ExternalLink, ImagePlus, Images, Layers, Mail, MessageCircle, Phone, RefreshCw, ShieldCheck, Trash2, Upload, WandSparkles} from 'lucide-react';
 import {useEffect,useState,type FormEvent,type ReactNode} from 'react';
-import {api,blankProfile,creativeDirections,dateInput,errorMessage,media,platformName,platforms,root,timeLabel,zonedISO,type AISettings,type Business,type CreativeDirection,type Post,type Profile,type Snapshot,type User} from './data';
-import {APP_NAME,Empty,PageTitle,PlatformLabel,StatusPill} from './common';
+import {allPlatforms,api,blankProfile,creativeDirections,dateInput,errorMessage,maxImages,media,platformName,posterSize,root,timeLabel,zonedISO,type AISettings,type Business,type CreativeDirection,type Post,type Profile,type Snapshot,type User,canManage,packName,packSections,sectionName,type Section,type Support} from './data';
+import {CopyLink} from './common';
+import {APP_NAME,Checks,Empty,PageTitle,PlatformLabel,StatusPill} from './common';
+import {RejectReason} from './overview';
+import {LibraryPicker} from './library';
+import {TwoFactor} from './security';
 
 function Feedback({error,success}:{error?:string;success?:string}) {
   return error ? <div className="error" role="alert">{error}</div> : success ? <div className="success" role="status">{success}</div> : null;
@@ -60,7 +64,7 @@ export function ProfileForm({initial,onSave,cancel,snapshot,refresh}:{initial?:P
         </select></label>
         <label>Brand logo<input type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>setAssets({...assets,logo:e.target.files?.[0]})}/></label>
         <label>Reference image<input type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>setAssets({...assets,reference:e.target.files?.[0]})}/></label></>}
-      </div><fieldset><legend>Social platforms</legend><div className="actions">{platforms.map(platform=><label className="check-label" key={platform}>
+      </div><fieldset><legend>Social platforms</legend><div className="actions">{allPlatforms.map(platform=><label className="check-label" key={platform}>
         <input type="checkbox" checked={form.platforms.includes(platform)} onChange={e=>setForm({...form,platforms:e.target.checked?[...form.platforms,platform]:form.platforms.filter(p=>p!==platform)})}/>
         <PlatformLabel platform={platform}/></label>)}</div></fieldset></>}
       <Feedback error={error} success={success}/>
@@ -100,6 +104,7 @@ export function Editor({initial,snap,close,refresh}:{initial:Post;snap:Snapshot;
   const [direction,setDirection]=useState<CreativeDirection|'auto'>(initial.creative.direction??'auto');
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[success,setSuccess]=useState('');
   const [confirmDelete,setConfirmDelete]=useState(false);
+  const [rejecting,setRejecting]=useState(false),[changes,setChanges]=useState(''),[picking,setPicking]=useState(false);
   const locked=['published','publishing','generating'].includes(post.status)||post.uncertain;
   const dirty=topic!==post.topic||caption!==post.caption||tags!==post.hashtags.join(' ')||schedule!==dateInput(post.scheduled_at,zone)||
     account!==(post.account_id??0)||assets.join(',')!==post.media_ids.join(',')||headline!==(post.creative.headline??'')||
@@ -124,19 +129,19 @@ export function Editor({initial,snap,close,refresh}:{initial:Post;snap:Snapshot;
       setTags(updated.hashtags.join(' '));setPost(await api<Post>(path));
     },'Changes saved. This revision is ready for approval.');
   }
-  function decision(kind:string) {
-    void run(async()=>{await api(path+'/'+kind,'POST',{revision:post.revision});setPost(await api<Post>(path));},
-      kind==='approve'?'Post approved.':'Post rejected.');
+  function decision(kind:string,reason='') {
+    void run(async()=>{await api(path+'/'+kind,'POST',{revision:post.revision,reason});setRejecting(false);setPost(await api<Post>(path));},
+      kind==='approve'?'Post approved.':'Post rejected. The next drafts will take your reason into account.');
   }
-  function regenerate(kind:string) {
-    void run(async()=>{await api(path+'/regenerate/'+kind,'POST',{revision:post.revision});close();},'Regeneration queued.');
+  function regenerate(kind:string,instructions='') {
+    void run(async()=>{await api(path+'/regenerate/'+kind,'POST',{revision:post.revision,instructions});close();},'Regeneration queued.');
   }
   async function upload(files:FileList|null) {
     if(!files?.length)return;
     setBusy(true);setError('');
     try {
       const list=Array.from(files);
-      if(list.length>(post.platform==='instagram'?10:1))throw new Error('Too many images selected for this platform.');
+      if(list.length>maxImages[post.platform])throw new Error(`${platformName[post.platform]} accepts at most ${maxImages[post.platform]} images per post.`);
       const ids:number[]=[];
       for(const file of list) {const body=new FormData();body.set('file',file);ids.push((await api<{id:number}>(root(bid)+'/media/creative','POST',body)).id);}
       setAssets(ids);
@@ -147,8 +152,12 @@ export function Editor({initial,snap,close,refresh}:{initial:Post;snap:Snapshot;
   <div className="editor-grid"><section className="editor-preview">
     {assets.length ? <div className="editor-images">{assets.map((id,index)=><img key={id} src={media(bid,id)} alt={assets.length===1?'Post creative':'Carousel image '+(index+1)}/>)}</div>
       : <Empty title="No creative attached" body="Generate a creative or upload an image."/>}
-    {!locked&&<label className="upload-button"><ImagePlus size={16}/> Replace images<input aria-label="Replace images" type="file" multiple={post.platform==='instagram'} accept="image/png,image/jpeg,image/webp" onChange={e=>void upload(e.target.files)}/></label>}
+    {!locked&&<div className="actions"><label className="upload-button"><ImagePlus size={16}/> Upload images<input aria-label="Upload images" type="file" multiple={maxImages[post.platform]>1} accept="image/png,image/jpeg,image/webp" onChange={e=>void upload(e.target.files)}/></label>
+      <button type="button" className="button small" onClick={()=>setPicking(!picking)}><Images size={15}/> From library</button></div>}
+    {picking&&!locked&&<LibraryPicker businessId={bid} limit={maxImages[post.platform]} selected={assets} choose={ids=>{setAssets(ids);setPicking(false);}}/>}
     {assets.length>0&&!locked&&<button className="text-button" onClick={()=>setAssets([])}>Remove images</button>}
+    <small className="muted">{platformName[post.platform]} posters are {posterSize[post.platform]}{maxImages[post.platform]>1?`, up to ${maxImages[post.platform]} images (a carousel)`:', one image'}.</small>
+    {post.creative.experiment&&<small className="muted">This draft is an experiment: it tries something different from what has worked so far.</small>}
     {post.creative.image_error&&<p className="error">{post.creative.image_error}</p>}
     {post.history?.length ? <details className="history"><summary>Post activity</summary>{post.history.map((item,i)=><div key={i}><strong>{item.action.replaceAll('.',' ').replaceAll('_',' ')}</strong><small>{item.actor??APP_NAME} · {timeLabel(item.created_at,zone)}</small></div>)}</details>:null}
   </section>
@@ -169,11 +178,17 @@ export function Editor({initial,snap,close,refresh}:{initial:Post;snap:Snapshot;
       <label>Call to action<input maxLength={110} value={cta} onChange={e=>setCTA(e.target.value)} disabled={locked}/></label>
       <label>Artwork prompt<textarea maxLength={800} value={prompt} onChange={e=>setPrompt(e.target.value)} disabled={locked}/></label>
       <small className="muted">Save changes, then regenerate the image to apply creative settings.</small></div></details>
+    <Checks checks={post.creative.checks}/>
     <Feedback error={error||post.error||''} success={success}/>
     {!locked&&<><div className="actions">
       <button className="primary" disabled={busy||!dirty}>Save changes</button>
-      {post.status!=='rejected'&&<><button type="button" className="button" disabled={busy||dirty} onClick={()=>decision('approve')}><Check size={16}/>{post.account_id&&post.scheduled_at?' Approve & schedule':' Approve'}</button>
-        <button type="button" className="button" disabled={busy||dirty} onClick={()=>decision('reject')}>Reject</button></>}</div>
+      {post.status!=='rejected'&&!rejecting&&<><button type="button" className="button" disabled={busy||dirty} onClick={()=>decision('approve')}><Check size={16}/>{post.account_id&&post.scheduled_at?' Approve & schedule':' Approve'}</button>
+        <button type="button" className="button" disabled={busy||dirty} onClick={()=>setRejecting(true)}>Reject</button></>}</div>
+      {rejecting&&<RejectReason busy={busy} submit={reason=>decision('reject',reason)} cancel={()=>setRejecting(false)}/>}
+      <div className="rewrite-box"><label>Ask for changes<textarea rows={2} maxLength={500} value={changes} placeholder="For example: shorter, mention the weekend batch, friendlier tone"
+        onChange={e=>setChanges(e.target.value)}/></label>
+        <div className="actions"><button type="button" className="button small" disabled={busy||dirty||!changes.trim()} onClick={()=>regenerate('caption',changes)}><WandSparkles size={15}/> Rewrite with these changes</button>
+          {post.platform!=='google_business'&&!post.creative.slides?.length&&<button type="button" className="button small" disabled={busy||dirty} onClick={()=>regenerate('carousel',changes)}><Layers size={15}/> Make it a carousel</button>}</div></div>
       <div className="actions"><button type="button" className="text-button" disabled={busy||dirty} onClick={()=>regenerate('caption')}><RefreshCw size={15}/> Regenerate caption</button>
       <button type="button" className="text-button" disabled={busy||dirty} onClick={()=>regenerate('image')}><RefreshCw size={15}/> Regenerate image</button></div>
       {['draft','awaiting_approval','rejected'].includes(post.status)&&<button className="danger-link" type="button" disabled={busy} onClick={()=>{
@@ -196,27 +211,28 @@ export function Accounts({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>
     try{await task();setSuccess(message);await refresh();}catch(e){setError(errorMessage(e));}
     finally{setBusy(false);}
   }
-  const canManage=snap.business.role==='owner';
+  const manager=canManage(snap.business);
   return <><PageTitle title="Social accounts" body="Connect official platform accounts and choose where approved posts publish."/>
     <Feedback error={error} success={success}/>
     {!!choices.length&&<div className="panel padded form-stack"><h2>Select an account</h2>{choices.map(item=><button className="button" key={item.index} disabled={busy}
       onClick={()=>void run(async()=>{await api(path+'/oauth/choices/'+choice,'POST',{choice:item.index});setChoices([]);setChoice(0);
         history.replaceState(null,'','/?view=accounts&business='+snap.business.id);},'Account connected.')}>
       <PlatformLabel platform={item.platform}/>{item.label}<ArrowRight size={16}/></button>)}</div>}
-    <div className="channels">{platforms.map(platform=>{
+    <div className="channels">{allPlatforms.map(platform=>{
       const accounts=snap.accounts.filter(a=>a.platform===platform);
       return <article className="panel padded channel-card" key={platform}><div className="between"><PlatformLabel platform={platform}/>
         <span className="pill neutral">{accounts.length?accounts.length+' connected':snap.providers[platform]?'Ready to connect':'Setup required'}</span></div>
-        <p>{platform==='linkedin'?'Personal profiles and authorized organization pages.':platform==='instagram'?'Professional accounts linked to a Facebook Page.':'Facebook Pages you have permission to manage.'}</p>
+        <p>{{linkedin:'Personal profiles and authorized organization pages.',instagram:'Professional accounts linked to a Facebook Page.',
+          facebook:'Facebook Pages you have permission to manage.',google_business:'Business Profile locations on Google Search and Maps.'}[platform]}</p>
         {accounts.map(a=><div className="account-row" key={a.id}><div><strong>{a.label}</strong><small>{a.status==='expired'?'Reauthorization required':a.is_default?'Default account':'Connected'}</small></div>
-          {canManage&&<div className="actions">{!a.is_default&&a.status==='connected'&&<button className="button small" disabled={busy}
+          {manager&&<div className="actions">{!a.is_default&&a.status==='connected'&&<button className="button small" disabled={busy}
             onClick={()=>void run(()=>api(path+'/accounts/'+a.id+'/default','POST'),'Default account updated.')}>Make default</button>}
             <button className="danger-link" disabled={busy} onClick={()=>void run(()=>api(path+'/accounts/'+a.id+'/disconnect','POST'),'Account disconnected.')}>Disconnect</button></div>}</div>)}
-        {canManage&&<button className="button" disabled={busy||!snap.providers[platform]} onClick={()=>void run(async()=>{
+        {manager&&<button className="button" disabled={busy||!snap.providers[platform]} onClick={()=>void run(async()=>{
           const {url}=await api<{url:string}>(path+'/oauth/'+platform,'POST');location.assign(url);
         },'Opening account authorization…')}><ExternalLink size={16}/> {accounts.length?'Connect or reauthorize':'Connect '+platformName[platform]}</button>}
-        {!snap.providers[platform]&&<small className="muted">Add {platform==='linkedin'?'LinkedIn':'Meta'} app credentials to the server environment.</small>}
-        {platform==='instagram'&&!snap.public_media_configured&&<small className="warning"><CircleAlert size={15}/> Publishing requires a public HTTPS image endpoint.</small>}
+        {!snap.providers[platform]&&<small className="muted">Add {{linkedin:'LinkedIn',google_business:'Google'}[platform as string]??'Meta'} app credentials to the server environment.</small>}
+        {(platform==='instagram'||platform==='google_business')&&!snap.public_media_configured&&<small className="warning"><CircleAlert size={15}/> Publishing requires a public HTTPS image endpoint.</small>}
       </article>;
     })}</div></>;
 }
@@ -232,7 +248,7 @@ export function AI({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>}) {
   const [cfg,setCfg]=useState(snap.ai.settings),[error,setError]=useState(''),[success,setSuccess]=useState(''),[busy,setBusy]=useState(false);
   type Health={text:{ok:boolean;message:string;models:string[]};image:{ok:boolean;message:string;models:string[]}};
   const [health,setHealth]=useState<Health>(),[installed,setInstalled]=useState<{text:string[];image:string[]}>({text:[],image:[]});
-  const locked=snap.business.role!=='owner';
+  const locked=!snap.ai.editable;
   const path=root(snap.business.id)+'/ai';
   const dirty=JSON.stringify(cfg)!==JSON.stringify(snap.ai.settings);
   // Test the settings as they are on screen, whether or not they are saved yet.
@@ -285,6 +301,7 @@ export function AI({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>}) {
           <option value="off">Off</option><option value="daily">Daily</option><option value="three_weekly">Monday, Wednesday, Friday</option>
           <option value="weekly">Weekly on Monday</option><option value="custom">Custom weekdays</option></select></label>
         {input('run_hour','Local hour (0–23)','number',0,23)}{input('batch_size','Drafts per batch','number',1,14)}
+        {input('carousel_every','Carousel every Nth post (0 = off)','number',0,10)}
       </div>{cfg.frequency==='custom'&&<fieldset><legend>Weekdays</legend><div className="actions">{['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((day,i)=>
         <label className="check-label" key={day}><input type="checkbox" disabled={locked} checked={cfg.custom_days.includes(i)}
           onChange={e=>setCfg({...cfg,custom_days:e.target.checked?[...cfg.custom_days,i]:cfg.custom_days.filter(d=>d!==i)})}/>{day}</label>)}</div></fieldset>}
@@ -299,36 +316,73 @@ export function AI({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>}) {
     </form></>;
 }
 
-export function SettingsPage({business,refresh}:{business:Business;refresh:()=>Promise<void>}) {
+export function SettingsPage({business,refresh,manager,support,user,whatsappLive}:{business:Business;refresh:()=>Promise<void>;manager:boolean;support:Support;user:User;whatsappLive:boolean}) {
+  const [phone,setPhone]=useState(business.whatsapp),[alerts,setAlerts]=useState(business.whatsapp_alerts);
   const [zone,setZone]=useState(business.timezone),[notifications,setNotifications]=useState(business.notifications);
-  const [team,setTeam]=useState<(User&{role:string})[]>([]),[email,setEmail]=useState('');
+  const [team,setTeam]=useState<(User&{role:string;active:boolean})[]>([]),[email,setEmail]=useState(''),[name,setName]=useState('');
+  const [hidden,setHidden]=useState<Section[]>(business.hidden_sections),[link,setLink]=useState('');
   const [current,setCurrent]=useState(''),[password,setPassword]=useState('');
   const [error,setError]=useState(''),[success,setSuccess]=useState(''),[busy,setBusy]=useState(false);
-  const path=root(business.id);
+  const path=root(business.id), included=packSections[business.pack], owner=canManage(business);
   async function load(){setTeam(await api(path+'/members'));}
-  useEffect(()=>{void api<typeof team>(path+'/members').then(setTeam).catch(e=>setError(errorMessage(e)));},[path]);
+  useEffect(()=>{if(manager)void api<typeof team>(path+'/members').then(setTeam).catch(e=>setError(errorMessage(e)));},[path,manager]);
   async function run(task:()=>Promise<void>,message:string) {
     setBusy(true);setError('');setSuccess('');
     try{await task();setSuccess(message);}catch(e){setError(errorMessage(e));}
     finally{setBusy(false);}
   }
-  return <><PageTitle title="Settings" body="Manage workspace preferences, team access, and your password."/><Feedback error={error} success={success}/>
-    <form className="panel padded form-stack" onSubmit={e=>{e.preventDefault();void run(async()=>{
-      await api(path+'/settings','PUT',{timezone:zone,notifications});await refresh();},'Workspace settings saved.');}}>
-      <h2>Workspace</h2><div className="form-grid"><label>Timezone<input value={zone} disabled={business.role!=='owner'} required onChange={e=>setZone(e.target.value)}/></label>
-      <label className="check-label"><input type="checkbox" checked={notifications} disabled={business.role!=='owner'} onChange={e=>setNotifications(e.target.checked)}/> Dashboard notifications</label></div>
-      {business.role==='owner'&&<button className="primary" disabled={busy}>Save workspace settings</button>}</form>
-    <div className="panel padded form-stack section-gap"><h2>Team access</h2>{team.map(person=><div className="account-row" key={person.id}>
-      <div><strong>{person.name}</strong><small>{person.email} · {person.role}</small></div>{person.role==='editor'&&business.role==='owner'&&
+  const shown=included.filter(key=>!business.hidden_sections.includes(key));
+  return <><PageTitle title="Settings" body={manager?'Manage workspace preferences, team access, and your password.':'Your plan, notifications and password.'}/><Feedback error={error} success={success}/>
+    <section className="panel padded form-stack"><h2>Your plan</h2>
+      <p>You are on the <strong>{packName[business.pack]}</strong> plan: content drafted for your approval, approved posts published on schedule,
+        {shown.length?' plus '+shown.map(key=>sectionName[key].toLowerCase()).join(', ')+'.':'.'}</p>
+      {!manager&&<p className="muted">To change your plan, turn features on or off, add a teammate or change the posting schedule, contact your account manager.</p>}
+      {!manager&&<Contact support={support}/>}
+    </section>
+    <form className="panel padded form-stack section-gap" onSubmit={e=>{e.preventDefault();void run(async()=>{
+      await api(path+'/settings','PUT',{timezone:zone,notifications});await refresh();},'Settings saved.');}}>
+      <h2>Notifications</h2><div className="form-grid">
+      {manager&&<label>Timezone<input value={zone} required onChange={e=>setZone(e.target.value)}/></label>}
+      <label className="check-label"><input type="checkbox" checked={notifications} disabled={!owner} onChange={e=>setNotifications(e.target.checked)}/> Show notifications in the dashboard</label></div>
+      {owner&&<button className="primary" disabled={busy}>Save</button>}</form>
+    {owner&&<form className="panel padded form-stack section-gap" onSubmit={e=>{e.preventDefault();void run(async()=>{
+      await api(path+'/whatsapp','PUT',{whatsapp:phone,whatsapp_alerts:alerts});await refresh();},'WhatsApp settings saved.');}}>
+      <h2><MessageCircle size={19}/> WhatsApp</h2>
+      <p className="muted">Get new drafts on WhatsApp with a link to approve, reject or ask for changes in one tap, without signing in. Enquiries, complaints and connection problems are sent too.</p>
+      <div className="form-grid"><label>WhatsApp number<input type="tel" value={phone} placeholder="+91 98765 43210" onChange={e=>setPhone(e.target.value)}/></label>
+        <label className="check-label"><input type="checkbox" checked={alerts} onChange={e=>setAlerts(e.target.checked)}/> Send me drafts and alerts on WhatsApp</label></div>
+      {!whatsappLive&&<small className="muted">WhatsApp sending isn't switched on for this workspace yet; messages wait in a test outbox your account manager can see.</small>}
+      <button className="button" disabled={busy}>Save WhatsApp settings</button></form>}
+    {manager&&business.pack==='max'&&<form className="panel padded form-stack section-gap" onSubmit={e=>{e.preventDefault();void run(async()=>{
+      await api(path+'/sections','PUT',{hidden});await refresh();},'Menu updated.');}}><h2>Sections</h2>
+      <fieldset><legend>Sections in the menu</legend><div className="actions">{included.map(key=><label className="check-label" key={key}>
+        <input type="checkbox" checked={!hidden.includes(key)} onChange={e=>setHidden(e.target.checked?hidden.filter(h=>h!==key):[...hidden,key])}/>{sectionName[key]}</label>)}</div></fieldset>
+      <button className="button" disabled={busy}>Save sections</button></form>}
+    {manager&&<div className="panel padded form-stack section-gap"><h2>Team access</h2>{team.map(person=><div className="account-row" key={person.id}>
+      <div><strong>{person.name}</strong><small>{person.email} · {person.role}{person.active?'':' · invite not accepted yet'}</small></div>{person.role==='editor'&&
       <button className="danger-link" disabled={busy} onClick={()=>void run(async()=>{await api(path+'/members/'+person.id,'DELETE');await load();},'Collaborator removed.')}>Remove</button>}</div>)}
-      {business.role==='owner'&&<form className="form-stack" onSubmit={e=>{e.preventDefault();void run(async()=>{
-        await api(path+'/members','POST',{email});setEmail('');await load();},'Editor added.');}}><label>Registered collaborator email<input type="email" value={email} onChange={e=>setEmail(e.target.value)} required/></label>
-        <button className="button" disabled={busy}>Add editor</button></form>}</div>
+      <form className="form-stack" onSubmit={e=>{e.preventDefault();void run(async()=>{
+        const added=await api<{link:{url:string}|null}>(path+'/members','POST',{email,name});setLink(added.link?.url??'');setEmail('');setName('');await load();},
+        'Teammate added.');}}><div className="form-grid"><label>Teammate name<input value={name} onChange={e=>setName(e.target.value)} maxLength={120}/></label>
+        <label>Teammate email<input type="email" value={email} onChange={e=>setEmail(e.target.value)} required/></label></div>
+        <button className="button" disabled={busy}>Add editor</button></form>
+      {link&&<CopyLink url={link} note="Send this one-time link to your teammate. It lets them set a password and expires in 7 days."/>}</div>}
     <form className="panel padded form-stack section-gap" onSubmit={e=>{e.preventDefault();void run(async()=>{
       await api('/api/auth/password','POST',{current,password});setCurrent('');setPassword('');},'Password changed. Other sessions were signed out.');}}>
       <h2><ShieldCheck size={19}/> Password</h2><div className="form-grid"><label>Current password<input type="password" autoComplete="current-password" value={current} onChange={e=>setCurrent(e.target.value)} required/></label>
       <label>New password<input type="password" autoComplete="new-password" minLength={12} value={password} onChange={e=>setPassword(e.target.value)} required/></label></div>
-      <button className="button" disabled={busy}>Change password</button></form></>;
+      <button className="button" disabled={busy}>Change password</button></form>
+    <TwoFactor user={user}/></>;
+}
+
+/** How a client reaches their account manager. */
+export function Contact({support}:{support:Support}) {
+  const phone=support.phone.replace(/[^\d+]/g,'');
+  if(!support.phone&&!support.email)return <p className="muted">Your account manager's contact details will appear here.</p>;
+  return <div className="contact-card"><strong>{support.name||'Your account manager'}</strong>
+    <div className="actions">{support.phone&&<a className="button small" href={'tel:'+phone}><Phone size={14}/> {support.phone}</a>}
+      {support.phone&&<a className="button small" href={'https://wa.me/'+phone.replace('+','')} target="_blank" rel="noreferrer"><MessageCircle size={14}/> WhatsApp</a>}
+      {support.email&&<a className="button small" href={'mailto:'+support.email}><Mail size={14}/> {support.email}</a>}</div></div>;
 }
 
 export function Analytics({snap}:{snap:Snapshot}) {
@@ -340,7 +394,12 @@ export function Analytics({snap}:{snap:Snapshot}) {
   const stats=rows.reduce<Record<string,number>>((all,row)=>{
     Object.entries(row.values??{}).forEach(([key,value])=>{if(typeof value==='number')all[key]=(all[key]??0)+value;});return all;
   },{});
-  return <><PageTitle title="Analytics" body="Track publication and metrics reported by connected platforms."/>
+  const months=Array.from({length:6},(_,i)=>{const d=new Date();d.setDate(1);d.setMonth(d.getMonth()-i);return d.toISOString().slice(0,7);});
+  const [month,setMonth]=useState(months[1]);
+  return <><PageTitle title="Analytics" body="Track publication and metrics reported by connected platforms."
+    actions={<div className="actions"><select aria-label="Report month" value={month} onChange={e=>setMonth(e.target.value)}>{months.map(m=>
+      <option key={m} value={m}>{new Intl.DateTimeFormat('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(m+'-01T00:00:00Z'))}</option>)}</select>
+      <a className="button" href={root(snap.business.id)+'/report?month='+month} download><Download size={16}/> Monthly report (PDF)</a></div>}/>
     <Feedback error={error}/>
     <div className="metrics">{Object.entries({Published:snap.counts.published??0,...stats}).map(([key,value])=>
       <div className="metric compact-metric" key={key}><strong>{value.toLocaleString()}</strong><span className="metric-label capitalize">{key}</span></div>)}</div>

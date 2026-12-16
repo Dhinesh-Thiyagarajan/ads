@@ -28,6 +28,16 @@ function readableAccent(value) {
   }
 }
 
+const fonts = new Set([
+  'Arial,"Helvetica Neue",sans-serif', 'Georgia,"Times New Roman",serif',
+  '"Trebuchet MS",Verdana,sans-serif', '"Arial Narrow","Roboto Condensed",Impact,sans-serif'
+]);
+
+function fontStack(value) {
+  // Only the known stacks: the value goes into a style attribute.
+  return escape(fonts.has(value) ? value : 'Arial,"Helvetica Neue",sans-serif');
+}
+
 function picture(url, className, alt = '') {
   // SVG artwork stays inside <img>, where scripts and external references never run.
   if (!url?.startsWith('data:image/png;base64,') && !url?.startsWith('data:image/svg+xml;base64,')) return '';
@@ -42,7 +52,8 @@ function markup(poster, css) {
   const fragment = direction === 'collage' ? `<div class="art-fragment" aria-hidden="true">${picture(poster.art,'subject')}</div>` : '';
   return `<!doctype html><html><head><meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1"><style>${css}</style></head>
-    <body><main class="poster ${direction}" style="--brand:${color(poster.primary,'#28365f')};--accent:${readableAccent(poster.secondary)}">
+    <body><main class="poster ${direction}" style="--brand:${color(poster.primary,'#28365f')};--accent:${readableAccent(poster.secondary)};--font:${fontStack(poster.font)}">
+      ${/^\d{1,2}\/\d{1,2}$/.test(poster.counter ?? '') ? `<span class="counter">${poster.counter}</span>` : ''}
       <div class="geometry" aria-hidden="true"></div>
       <header><div class="mark">${logo}</div><span>${escape(poster.name)}</span></header>
       <div class="art">${art}</div>${fragment}

@@ -18,7 +18,7 @@ from psycopg import sql
 from psycopg.rows import dict_row
 
 # Fixed engine defaults, set before the backend loads .env (which never overrides), so tests don't depend on local settings.
-os.environ.update(OLLAMA_NUM_GPU="", TEXT_ENGINE="ollama", IMAGE_ENGINE="comfyui", COMFYUI_FAMILY="sdxl",
+os.environ.update(ALLOW_REGISTRATION="true", DEMO_LOGINS_FILE="", SUPPORT_NAME="", SUPPORT_PHONE="", SUPPORT_EMAIL="", OLLAMA_NUM_GPU="", TEXT_ENGINE="ollama", IMAGE_ENGINE="comfyui", COMFYUI_FAMILY="sdxl",
                   COMFYUI_MODEL="sd_xl_base_1.0.safetensors", OLLAMA_MODEL="qwen3:4b-instruct-2507-q4_K_M")
 
 from backend import core, creative as design, media, social, workers  # noqa: E402
@@ -252,7 +252,7 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(snap["notifications"][0]["kind"],"drafts_ready")
         item = snap["posts"][0]
         picture = self.client.get(self.path+"/media/"+str(item["media_ids"][0]))
-        self.assertEqual(Image.open(io.BytesIO(picture.content)).size,(1024,1024))
+        self.assertEqual(Image.open(io.BytesIO(picture.content)).size,(1200,1200))  # LinkedIn square
         path = self.path+"/posts/"+str(item["id"])
         self.client.post(path+"/approve",json={"revision":1}).raise_for_status()
         self.assertEqual(self.client.post(path+"/regenerate/image",json={"revision":1}).status_code,202)

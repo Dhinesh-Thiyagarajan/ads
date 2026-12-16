@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postroom
+          POSTGRES_PASSWORD: postroom
+          POSTGRES_DB: postroom
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postroom" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postroom:postroom@127.0.0.1:5432/postroom
+      APP_SECRET_KEY: ci-only-secret-key-that-is-long-enough-123456
+      # A fixed Fernet key for tests only.
+      TOKEN_ENCRYPTION_KEY: fw1ouZLsvBbkatWa-qDA_MYeWle3Jk8ieKXpEf4O_qQ=
+      APP_ORIGIN: http://127.0.0.1:4173
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: pip install -r requirements.txt
+      - run: npm --prefix frontend ci
+      # Posters and reports are drawn by headless Chromium through Playwright.
+      - run: npx --prefix frontend playwright install --with-deps chromium
+      - run: python -m unittest backend.tests.test_platform backend.tests.test_growth backend.tests.test_models backend.tests.test_admin backend.tests.test_features
+        env:
+          POSTROOM_BROWSER_CHANNEL: chromium
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm --prefix frontend ci
+      - run: npm --prefix frontend run build

@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import psycopg
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, MultiFernet
 from dotenv import load_dotenv
 from fastapi import HTTPException, Request
 from psycopg.rows import dict_row
@@ -30,8 +30,24 @@ COOKIE = "postroom_session"
 PASSWORDS = PasswordHasher()
 DUMMY_HASH = PASSWORDS.hash(secrets.token_urlsafe(24))
 PLATFORMS = ("linkedin", "instagram", "facebook")
+# Google Business Profile is opt-in per client, so it is not in the default platform list.
+ALL_PLATFORMS = PLATFORMS + ("google_business",)
+# What each pack includes beyond the basics every client has (overview, calendar, approvals, profile,
+# social accounts, settings). AI settings are for platform admins only.
+PACK_FEATURES = {"basic": {"comments"}, "max": {"comments", "ads", "analytics", "insights"}}
+SECTIONS = ("comments", "ads", "analytics", "insights")
+# Routine alerts that belong to a section; skipped when the client hides it or their pack lacks it.
+# Registration leads, complaints, ad failures and cap pauses always get through.
+NOTICE_SECTIONS = {"question": "comments", "comment": "comments", "ad_ready": "ads", "ad_live": "ads",
+                   "ad_done": "ads", "learning": "insights", "report": "analytics"}
+INVITE_DAYS, RESET_HOURS = 7, 24
 CATEGORIES = ("Educational", "Promotional", "Informational", "Engagement", "Industry",
               "Tips and tutorials", "Showcase", "Testimonials", "Announcements", "Lead generation")
+
+
+def self_serve():
+    """Self-serve mode lets anyone sign up and run their own workspace; otherwise admins create every client."""
+    return os.getenv("ALLOW_REGISTRATION", "false").lower() == "true"
 
 
 def utcnow():
@@ -43,7 +59,10 @@ def digest(value):
 
 
 def cipher():
-    return Fernet(FERNET_KEY.encode())
+    """Encrypts with the current key; also decrypts values made with keys listed in TOKEN_ENCRYPTION_OLD_KEYS,
+    so a key can be replaced without reconnecting accounts (then run python -m backend.admin --rotate-keys)."""
+    old = [key.strip() for key in os.getenv("TOKEN_ENCRYPTION_OLD_KEYS", "").split(",") if key.strip()]
+    return MultiFernet([Fernet(FERNET_KEY.encode())] + [Fernet(key.encode()) for key in old])
 
 
 def validate_runtime():
@@ -84,7 +103,7 @@ def session_hash(request: Request):
 
 def user(conn, request):
     result = conn.execute(
-        """SELECT u.id,u.email,u.name FROM users u JOIN sessions s ON s.user_id=u.id
+        """SELECT u.id,u.email,u.name,u.is_admin,u.totp_enabled FROM users u JOIN sessions s ON s.user_id=u.id
            WHERE s.token_hash=%s AND s.expires_at>now()""", (session_hash(request),)
     ).fetchone()
     if not result:
@@ -92,17 +111,62 @@ def user(conn, request):
     return result
 
 
-def tenant(conn, request, business_id, owner=False):
+def tenant(conn, request, business_id, owner=False, admin=False, feature=None):
+    """The business and the signed-in user, after checking membership, pack and status.
+
+    Platform admins can open every business and act as its owner."""
     actor = user(conn, request)
+    if actor["is_admin"]:
+        row = conn.execute(
+            """SELECT b.*,COALESCE(m.role,'admin') AS role FROM businesses b
+               LEFT JOIN members m ON m.business_id=b.id AND m.user_id=%s WHERE b.id=%s""", (actor["id"], business_id)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Business not found.")
+        return row, actor
     row = conn.execute(
         """SELECT b.*,m.role FROM businesses b JOIN members m ON m.business_id=b.id
            WHERE b.id=%s AND m.user_id=%s""", (business_id, actor["id"])
     ).fetchone()
     if not row:
         raise HTTPException(404, "Business not found.")
+    if row["status"] != "active":
+        raise HTTPException(403, "This workspace is paused. Contact your account manager.")
+    if admin and not (self_serve() and row["role"] == "owner"):
+        raise HTTPException(403, "Only your account manager can change this.")
     if owner and row["role"] != "owner":
         raise HTTPException(403, "This action requires the business owner.")
+    if feature and feature not in PACK_FEATURES[row["pack"]]:
+        raise HTTPException(403, "This feature isn't included in your plan.")
     return row, actor
+
+
+def manages(actor, business):
+    """Who controls features, AI, refinement and team: platform admins, or the owner in self-serve mode."""
+    return bool(actor["is_admin"]) or (self_serve() and business["role"] == "owner")
+
+
+def support_contact():
+    """How clients reach their account manager, from the server settings."""
+    return {key: os.getenv(f"SUPPORT_{key.upper()}", "").strip() for key in ("name", "phone", "email")}
+
+
+def require_admin(conn, request):
+    actor = user(conn, request)
+    if not actor["is_admin"]:
+        raise HTTPException(403, "This page is for account managers.")
+    return actor
+
+
+def access_link(conn, user_id, purpose, created_by=None):
+    """A one-time link for setting a password. Earlier unused links for the same user stop working."""
+    token = secrets.token_urlsafe(32)
+    conn.execute("UPDATE access_links SET used_at=now() WHERE user_id=%s AND used_at IS NULL", (user_id,))
+    lifetime = timedelta(days=INVITE_DAYS) if purpose == "invite" else timedelta(hours=RESET_HOURS)
+    conn.execute("INSERT INTO access_links(token_hash,user_id,purpose,created_by,expires_at) VALUES (%s,%s,%s,%s,%s)",
+                 (digest(token), user_id, purpose, created_by, utcnow() + lifetime))
+    # The token sits in the fragment, so it never reaches server logs or Referer headers.
+    return {"url": f"{ORIGIN}/#setup={token}", "expires_at": utcnow() + lifetime, "purpose": purpose}
 
 
 def new_session(conn, response, user_id):
@@ -111,6 +175,19 @@ def new_session(conn, response, user_id):
                  (digest(token), user_id, utcnow() + timedelta(days=7)))
     response.set_cookie(COOKIE, token, httponly=True, secure=ORIGIN.startswith("https://"),
                         samesite="lax", max_age=7 * 86400, path="/")
+
+
+def invite_user(conn, email, name, created_by):
+    """The existing user with this email, or a new one with a one-time link to set their password."""
+    row = conn.execute("SELECT id,name,email,activated_at FROM users WHERE email=%s", (email,)).fetchone()
+    if row:
+        return row, None
+    row = conn.execute(
+        """INSERT INTO users(name,email,password_hash,activated_at) VALUES (%s,%s,%s,NULL)
+           RETURNING id,name,email,activated_at""",
+        (name, email, PASSWORDS.hash(secrets.token_urlsafe(32)))
+    ).fetchone()
+    return row, access_link(conn, row["id"], "invite", created_by)
 
 
 def matches_password(password, encoded):
@@ -139,10 +216,17 @@ def audit(conn, business_id, action, actor=None, post_id=None, **details):
 
 
 def notify(conn, business_id, kind, message):
+    section = NOTICE_SECTIONS.get(kind)
     conn.execute(
         """INSERT INTO notifications(business_id,kind,message)
-           SELECT id,%s,%s FROM businesses WHERE id=%s AND notifications""", (kind, message, business_id)
+           SELECT id,%s,%s FROM businesses WHERE id=%s AND notifications
+           AND (%s::text IS NULL OR (NOT %s::text = ANY(hidden_sections)
+                AND (pack='max' OR %s::text = ANY(%s::text[]))))""",
+        (kind, message, business_id, section, section, section, sorted(PACK_FEATURES["basic"]))
     )
+    from . import whatsapp  # imported here: whatsapp imports core
+    if kind in whatsapp.ALERT_KINDS:
+        whatsapp.queue(conn, business_id, message)
 
 
 if __name__ == "__main__":

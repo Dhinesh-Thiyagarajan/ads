@@ -4,8 +4,8 @@ from datetime import timedelta
 from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
-from . import core
-from .social import post_text
+from . import core, quality
+from .social import MAX_IMAGES, post_text
 
 EDITABLE = {"draft","awaiting_approval","approved","scheduled","rejected","failed"}
 
@@ -37,10 +37,10 @@ def cancel_publication(conn, post_id):
 def edit(conn, row, edit, actor):
     assert_revision(row,edit.revision)
     ids = list(dict.fromkeys(edit.media_ids))
-    if len(ids) > (10 if row["platform"]=="instagram" else 1):
-        raise HTTPException(422,"This platform accepts fewer images.")
+    if len(ids) > MAX_IMAGES[row["platform"]]:
+        raise HTTPException(422,f"This platform accepts at most {MAX_IMAGES[row['platform']]} images per post.")
     if ids:
-        count = conn.execute("SELECT count(*) FROM media WHERE business_id=%s AND id=ANY(%s) AND kind='creative'",
+        count = conn.execute("SELECT count(*) FROM media WHERE business_id=%s AND id=ANY(%s) AND kind IN ('creative','library')",
                              (row["business_id"],ids)).fetchone()["count"]
         if count != len(ids):
             raise HTTPException(422,"One or more images are unavailable in this business.")
@@ -59,6 +59,9 @@ def edit(conn, row, edit, actor):
         creative["supporting_text"] = edit.supporting_text
     if edit.direction is not None:
         creative["direction"] = edit.direction
+    profile = conn.execute("SELECT details FROM profiles WHERE business_id=%s",(row["business_id"],)).fetchone()
+    if profile:
+        creative["checks"] = quality.check(profile["details"],row["platform"],edit.caption,edit.hashtags,creative)
     updated = conn.execute(
         """UPDATE posts SET topic=%s,caption=%s,hashtags=%s,media_ids=%s,account_id=%s,scheduled_at=%s,
            creative=%s,revision=revision+1,status='awaiting_approval',error=NULL WHERE id=%s RETURNING *""",
@@ -69,7 +72,7 @@ def edit(conn, row, edit, actor):
     return updated
 
 
-def decide(conn, row, revision, decision, actor):
+def decide(conn, row, revision, decision, actor, reason="", channel="app"):
     assert_revision(row,revision)
     if row["status"] == "rejected" and decision == "approve":
         raise HTTPException(409,"Edit or regenerate a rejected post before submitting it for approval.")
@@ -77,7 +80,7 @@ def decide(conn, row, revision, decision, actor):
     if decision == "approve":
         if not row["caption"].strip():
             raise HTTPException(422,"Enter a caption before approving.")
-        max_length = {"linkedin":3000,"instagram":2200,"facebook":6000}[row["platform"]]
+        max_length = {"linkedin":3000,"instagram":2200,"facebook":6000,"google_business":1500}[row["platform"]]
         if len(post_text(row)) > max_length:
             raise HTTPException(422,f"Caption and hashtags exceed this platform’s {max_length}-character limit.")
         if row["platform"]=="instagram" and not row["media_ids"]:
@@ -94,8 +97,9 @@ def decide(conn, row, revision, decision, actor):
                 raise HTTPException(422,"Select a future publishing time before approving.")
             status = "scheduled"
     conn.execute(
-        "INSERT INTO approvals(business_id,post_id,revision,user_id,decision,snapshot_hash) VALUES (%s,%s,%s,%s,%s,%s)",
-        (row["business_id"],row["id"],row["revision"],actor,decision,snapshot(row))
+        """INSERT INTO approvals(business_id,post_id,revision,user_id,decision,snapshot_hash,reason,channel)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (row["business_id"],row["id"],row["revision"],actor,decision,snapshot(row),reason.strip(),channel)
     )
     if status == "scheduled":
         key = f"post:{row['id']}:revision:{row['revision']}"
@@ -109,18 +113,36 @@ def decide(conn, row, revision, decision, actor):
         )
     else:
         cancel_publication(conn,row["id"])
-    core.audit(conn,row["business_id"],f"post.{decision}",actor,row["id"],revision=row["revision"],status=status)
+    core.audit(conn,row["business_id"],f"post.{decision}",actor,row["id"],revision=row["revision"],status=status,channel=channel)
     return conn.execute("UPDATE posts SET status=%s,error=NULL WHERE id=%s RETURNING *",(status,row["id"])).fetchone()
 
 
-def queue_regeneration(conn, row, mode, revision, actor):
+def reschedule(conn, row, revision, when, actor):
+    """Move a post to another time (calendar drag and drop). An approved post stays approved:
+    the person moving it can approve, so their approval is recorded again for the new time."""
+    assert_revision(row,revision)
+    if when < core.utcnow() + timedelta(minutes=5):
+        raise HTTPException(422,"Choose a time at least five minutes from now.")
+    was_approved = row["status"] in {"approved","scheduled"}
+    updated = conn.execute(
+        "UPDATE posts SET scheduled_at=%s,revision=revision+1,status=%s,error=NULL WHERE id=%s RETURNING *",
+        (when,"approved" if was_approved else row["status"],row["id"])
+    ).fetchone()
+    cancel_publication(conn,row["id"])
+    core.audit(conn,row["business_id"],"post.rescheduled",actor,row["id"],scheduled_at=when.isoformat())
+    if was_approved:
+        updated = decide(conn,updated,updated["revision"],"approve",actor)
+    return updated
+
+
+def queue_regeneration(conn, row, mode, revision, actor, instructions=""):
     assert_revision(row,revision)
     new_revision = revision+1
     conn.execute("UPDATE posts SET status='generating',revision=%s,error=NULL WHERE id=%s",(new_revision,row["id"]))
     cancel_publication(conn,row["id"])
     core.audit(conn,row["business_id"],"post.regeneration_requested",actor,row["id"],mode=mode,revision=new_revision)
     return conn.execute(
-        """INSERT INTO generation_jobs(business_id,post_id,revision,mode)
-           VALUES (%s,%s,%s,%s) RETURNING id,state""",
-        (row["business_id"],row["id"],new_revision,mode)
+        """INSERT INTO generation_jobs(business_id,post_id,revision,mode,instructions)
+           VALUES (%s,%s,%s,%s,%s) RETURNING id,state""",
+        (row["business_id"],row["id"],new_revision,mode,instructions.strip())
     ).fetchone()

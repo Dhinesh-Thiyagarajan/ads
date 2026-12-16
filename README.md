@@ -16,6 +16,7 @@ Nothing goes out without a person's say: a post publishes only after someone app
 - [Install and run](#install-and-run)
 - [Configuration](#configuration)
 - [Connecting social and ad accounts](#connecting-social-and-ad-accounts)
+- [Managing clients](#managing-clients)
 - [Using the app](#using-the-app)
 - [Tests](#tests)
 - [Project layout](#project-layout)
@@ -31,14 +32,19 @@ Nothing goes out without a person's say: a post publishes only after someone app
 | **Content planning** | Builds a content plan from the business profile (what it sells, audience, goals, verified facts) and fills a calendar on a schedule you choose: daily, Mon/Wed/Fri, weekly, custom weekdays, or only when asked. |
 | **Writing** | Captions, hashtags and poster copy per platform, using only the facts you have approved, so the AI doesn't invent prices or claims. |
 | **Poster design** | AI artwork plus the business logo, headline, supporting text, call to action and contact details, laid out in several design directions. Text is added by the app, so it is always spelled correctly. |
-| **Approval queue** | Every draft waits for review. Edit the caption or design, regenerate the caption or image, approve, reject, and pick the account and time to publish. |
-| **Content calendar** | Month view of planned, approved, scheduled and published posts. |
-| **Publishing** | Scheduled publishing to Facebook Pages, Instagram professional accounts and LinkedIn, with retries. Unclear platform responses are held for a person to check instead of being re-sent. |
-| **Comments** | Pulls comments from Facebook and Instagram and sorts them into praise, doubts, registration, pricing and fees, complaints, spam and other. Praise and simple questions are answered automatically, registration, pricing and complaints are drafted for you to approve, and spam is hidden. |
+| **Approval queue** | Every draft waits for review. Edit the caption or design, approve or reject one by one or in bulk, and pick the account and time to publish. Rejecting asks why (wrong facts, tone, image, too long…), and **Ask for changes** rewrites a draft from the owner's own words; both feed the monthly learning. Each draft is checked for prices, phone numbers, links and claims that aren't in the profile, and over-long captions or too many hashtags. |
+| **WhatsApp approvals** | New drafts arrive on the owner's WhatsApp with a link that opens a phone-sized review page: approve, reject or ask for changes without signing in. Links last 72 hours. Leads, complaints, failed posts and expiring account connections are sent too. |
+| **Carousels and sizes** | Every Nth post (set per client) is a 2–6 slide carousel. Posters are drawn at each platform's best size: 1080×1350 for Instagram and Facebook, 1200×1200 for LinkedIn, 1200×900 for Google Business Profile. |
+| **Brand & media** | A brand kit (poster font, a fixed call to action, whether contact details show) and a photo library. Posters can use real photos from the library instead of, or mixed with, AI artwork. |
+| **Content calendar** | Month view of planned, approved, scheduled and published posts. Drag a post to another day to move it (the time of day stays the same). |
+| **Publishing** | Scheduled publishing to Facebook Pages, Instagram professional accounts, LinkedIn and Google Business Profile, including multi-image posts, with retries. Unclear platform responses are held for a person to check instead of being re-sent. |
+| **Comments & messages** | Pulls comments, and direct messages once Meta approves messaging, from Facebook and Instagram and sorts them into praise, doubts, registration, pricing and fees, complaints, spam and other. Praise and simple questions are answered automatically, registration, pricing and complaints are drafted for you to approve, and spam is hidden. |
 | **Ads** | Promotes approved posts on Meta (Facebook and Instagram) and Google Ads. The AI writes the ad copy; the owner approves it; spending stays inside a monthly cap and a maximum daily budget. |
-| **Analytics** | Likes, shares and comments for every published post. |
-| **Insights and learning** | Ranks posts against the typical post on each platform, works out what makes the best ones work, and feeds that guidance back into new drafts. Every change to the guidance can be undone. |
-| **Teams and businesses** | One login can manage several businesses. Each business has owners and editors; only owners can change AI settings, spending and approvals of ads. |
+| **Analytics** | Likes, shares and comments for every published post, and a monthly PDF report (posts, reach, engagement, top posts, inbox, ads, approvals and what the AI learned). |
+| **Insights and learning** | Ranks posts against the typical post on each platform, works out what makes the best ones work, and feeds that guidance back into new drafts. Refines after every 10 posts that are at least 3 days old. About one new post in five tries something different, and a post type is only used less, never dropped. Every change to the guidance can be undone. |
+| **Managed service** | One app run by you: an admin console lists every client company, their plan (Basic or Max), what needs attention, and one-time sign-in links. Clients get only their own workspace, shaped by their plan. |
+| **Teams and businesses** | Each business has owners and editors, invited with one-time links. Only owners approve ad spending; only admins change AI models and schedules. |
+| **Security** | Optional two-step sign-in (authenticator app codes), security headers, request ids in JSON logs, encrypted tokens with key rotation, and upload checks on every image. |
 | **Sandbox** | Simulated ad accounts and test comments, for trying the whole workflow without real accounts or spending money. |
 
 ## Safety rules built in
@@ -182,7 +188,9 @@ All settings live in `.env`; [.env.example](.env.example) lists every option wit
 | `DATABASE_URL`, `APP_SECRET_KEY`, `TOKEN_ENCRYPTION_KEY` | Required. Database connection and the keys that protect sessions and stored tokens. |
 | `APP_ORIGIN`, `APP_HOST`, `APP_PORT` | Where the app is served (default `http://127.0.0.1:4173`). |
 | `APP_TIMEZONE` | Default time zone for new businesses (default `Asia/Kolkata`). |
-| `ALLOW_REGISTRATION` | Set to `false` to stop new sign-ups. |
+| `ALLOW_REGISTRATION` | `false` (default): managed service, admins create every client. `true`: self-serve, anyone can sign up and run their own workspace. |
+| `SUPPORT_NAME`, `SUPPORT_PHONE`, `SUPPORT_EMAIL` | How clients reach you, shown on their Settings page. A phone number also gets a WhatsApp button. |
+| `DEMO_LOGINS_FILE` | Local demos only. A JSON list of `{label, email, password}` shown on the sign-in page, and only when the app is opened at 127.0.0.1 or localhost from this computer. Leave it unset on a server. |
 | `TEXT_ENGINE` | `ollama`, `server` or `claude` (personal testing only). |
 | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | Local text model. |
 | `OLLAMA_NUM_GPU` | Optional. How many model layers Ollama puts on the GPU. Leave empty to let Ollama decide; `24` is fastest and stable for `qwen3.5:9b` on a 4 GB card. |
@@ -192,9 +200,16 @@ All settings live in `.env`; [.env.example](.env.example) lists every option wit
 | `META_APP_ID`, `META_APP_SECRET`, `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | Social platform apps, for connecting accounts. |
 | `GOOGLE_ADS_*` | Google Ads API access. Meta Ads reuses the Meta app. |
 | `PUBLIC_MEDIA_ORIGIN` | Public HTTPS address for images. Instagram has to be able to download each poster. |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Business Profile posting (needs Google's API access approval). |
+| `META_MESSAGING` | `true` once Meta grants the messaging permissions, to show DMs in the inbox. |
+| `META_WEBHOOK_VERIFY_TOKEN` | Meta webhooks at `/api/webhooks/meta`, so new comments and messages sync at once. Needs a public HTTPS address. |
+| `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID`, `WHATSAPP_TEMPLATE`, `WHATSAPP_TEMPLATE_LANGUAGE` | WhatsApp Cloud API for review links and alerts. Without them, messages wait in a test outbox in the admin console. |
+| `TOKEN_ENCRYPTION_OLD_KEYS` | Old keys during key rotation (see below). |
 | `SANDBOX_MODE` | `true` enables simulated ad accounts and test comments. Turn it off in production. |
 
 Restart the API and workers after changing `.env`.
+
+**Rotating the token key.** Generate a new key, put it in `TOKEN_ENCRYPTION_KEY`, move the old one to `TOKEN_ENCRYPTION_OLD_KEYS`, restart, and run `python -m backend.admin --rotate-keys`. It re-encrypts every stored token and two-step secret; then remove the old key.
 
 ## Connecting social and ad accounts
 
@@ -204,42 +219,77 @@ Restart the API and workers after changing `.env`.
 
 To try everything first without real accounts, set `SANDBOX_MODE=true`, connect **Sandbox Meta Ads** on the Ads page, and add comments with **Try it with a test comment** on the Comments page.
 
+## Managing clients
+
+With `ALLOW_REGISTRATION=false` the app is a managed service. Create the first admin from the command line; it prints a one-time link to set the password:
+
+```sh
+python -m backend.admin --email you@yourcompany.com --name "Your Name"
+```
+
+Admins and clients sign in on the same page but get different apps.
+
+**Admin side.** All clients are listed in the sidebar, with a dot on any that need attention (approvals waiting over 2 days, failed posts, paused). **New client** takes a company name, owner name and email, and plan, and gives you a one-time link to send the owner (for example on WhatsApp). It lets them set a password and expires in 7 days. Each client's page has:
+
+- **Plan & features**: Basic or Max, active or paused, and which features the client sees (comments, ads, analytics, insights). A feature that's off is hidden and its routine alerts stop, but safety work keeps running: ad budgets stay enforced, and registration leads and complaints still alert the client. Pausing stops generation, posting and replies, and locks the client out of the workspace.
+- **AI & schedule**: the models and how often new drafts arrive.
+- **Replies & refinement**: automatic comment replies, how often the guidance is refined (default every 10 settled posts), the guidance itself, and **Refine now**.
+- **Business profile**: fill it in for the client when onboarding.
+- **Team & sign-in**: add editors, and send invite or 24-hour password reset links.
+
+**Client side.** Clients do the day-to-day work: generate posts, approve, edit and schedule them, answer comments, set ad budgets and approve campaigns, and read analytics and insights (depending on plan). Their Settings page only shows their plan, how to contact you (`SUPPORT_NAME`, `SUPPORT_PHONE`, `SUPPORT_EMAIL`), notifications and password. Everything on the admin side is also enforced by the server, so a client can't change it by calling the API directly.
+
 ## Using the app
 
 1. **Business profile.** Describe the business, its audience, goals and verified facts. Add a logo and, optionally, a reference image.
-2. **AI settings.** Choose the models. Press **Test these settings**, then **Save AI settings**.
+2. **AI settings** (admin side, or the owner in self-serve mode). Choose the models and the schedule. Press **Test these settings**, then **Save AI settings**.
 3. **Generate content** from the overview, or let the schedule fill the calendar.
 4. **Approval queue.** Review each draft, edit or regenerate it, then approve it and pick the account and time.
 5. **Content calendar.** See what is going out and when.
-6. **Comments.** Check the *Needs reply* tab. Edit a suggested reply and send it, or skip it. **Reply settings** controls auto-replies.
+6. **Comments.** Check the *Needs reply* tab. Edit a suggested reply and send it, or skip it. Auto-reply rules are set on the admin side.
 7. **Ads.** Set the monthly cap and maximum daily budget, choose a post and goal, review the AI's ad copy and approve it.
-8. **Analytics** and **Insights.** See what worked. Press **Analyse now** to update the guidance used for new drafts.
+8. **Analytics** and **Insights** (Max plan). See what worked and when the next refinement is due. Admins can refine early from the client's *Replies & refinement* tab.
 
 ## Tests
 
 ```sh
-# Backend: 38 tests, run in a temporary PostgreSQL schema and never touching your data
-python -m unittest backend.tests.test_platform backend.tests.test_growth backend.tests.test_models
+# Backend: 68 tests, run in a temporary PostgreSQL schema and never touching your data
+python -m unittest backend.tests.test_platform backend.tests.test_growth backend.tests.test_models backend.tests.test_admin backend.tests.test_features
 
 # Frontend type-check and production build
 npm --prefix frontend run build
 
-# Browser tests: need the app running; they create (and leave) test accounts
+# Browser tests: need the app running with ALLOW_REGISTRATION=true; they create (and leave) test accounts
 POSTROOM_BROWSER_CHANNEL=chrome npm --prefix frontend run test
 ```
 
 On Windows use `.venv\Scripts\python`. The tests use simulated platform responses; they never publish to a real account or spend money.
+
+GitHub Actions runs the backend tests (against PostgreSQL 16) and the frontend build on every push and pull request ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
+
+A simple load test signs in once and hits the busiest read endpoints:
+
+```sh
+python scripts/loadtest.py --base http://127.0.0.1:4173 --email you@example.com --password-file .local/your-login.txt --users 20 --seconds 30
+```
 
 ## Project layout
 
 ```
 backend/
   app.py             API: accounts, businesses, posts, approvals, AI settings
+  admin_api.py       API: the admin console (clients, plans, sign-in links)
+  admin.py           Command line: create the first admin, rotate encryption keys
+  content_api.py     API: post list, bulk actions, rescheduling, review links, media library, reports, webhooks
+  quality.py         Checks drafts for facts, contacts and claims not in the profile
+  whatsapp.py        WhatsApp review links, alerts and the outbox
+  report.py          Monthly PDF report
+  totp.py            Two-step sign-in codes
   growth_api.py      API: comments, ads, insights
   ai.py              Text engines (Ollama, model server, Claude) and prompts
   creative.py        Poster layout and design directions
   media.py           ComfyUI image workflows (SDXL, Qwen-Image, Z-Image)
-  social.py          Facebook, Instagram and LinkedIn publishing, metrics, comments
+  social.py          Facebook, Instagram, LinkedIn and Google Business publishing, metrics, comments, DMs
   ads.py             Meta Ads and Google Ads, plus the sandbox
   growth.py          Comment sorting and replies, spend tracking, learning
   workers.py         scheduler, generation, publication and growth workers
@@ -249,18 +299,20 @@ backend/
   sql/               Database migrations
   tests/             Backend tests
 frontend/
-  src/               React app (app.tsx, manage.tsx, growth.tsx, data.ts, styles.css)
-  posters/           Chrome-based poster renderer
+  src/               React app (app.tsx, admin.tsx, manage.tsx, growth.tsx, library.tsx, review.tsx, security.tsx, data.ts, styles.css)
+  posters/           Chrome-based poster renderer and PDF printer
   tests/             Playwright browser tests
 deployment/          Database and ComfyUI setup helpers
+scripts/             Load test
+.github/workflows/   CI
 docs/                Model, social and ads setup guides
 ```
 
 ## Project status
 
-**Working and tested:** account and business setup, content planning and generation, posters, the approval queue and editor, the calendar, comment sorting and replies, ad campaigns with caps and approval, analytics, insights and learning. All of these run end to end in sandbox mode with local open models, and were checked in Chrome with a demo tuition academy on a 4 GB laptop GPU (posts and posters, test comments, a sandbox Meta ad from draft to live).
+**Working and tested:** separate admin and client sides with Basic and Max plans, feature switches and invite links, account and business setup, content planning and generation, posters and carousels at per-platform sizes, the brand kit and photo library, the approval queue and editor with bulk actions, reject reasons and rewrite instructions, draft checks, the calendar with drag and drop, the WhatsApp review page (with the sandbox outbox), the monthly PDF report, two-step sign-in, comment sorting and replies, ad campaigns with caps and approval, analytics, insights and learning. All of these run end to end in sandbox mode with local open models, and were checked in Chrome with a demo tuition academy on a 4 GB laptop GPU (posts and posters, test comments, a sandbox Meta ad from draft to live).
 
-**Built but not yet tried against the live platforms:** publishing to Facebook, Instagram and LinkedIn, account sign-in (OAuth), pulling real comments and metrics, and real Meta and Google ad campaigns. They pass tests against simulated platform responses, but expect some fixes on the first real run.
+**Built but not yet tried against the live platforms:** publishing to Facebook, Instagram, LinkedIn and Google Business Profile (including multi-image posts), account sign-in (OAuth), pulling real comments, DMs and metrics, Meta webhooks, sending through the WhatsApp Cloud API, and real Meta and Google ad campaigns. They pass tests against simulated platform responses, but expect some fixes on the first real run.
 
 **Planned:** hosting on a cloud GPU (text and image models on a server that runs for a set window each day), importing a company's past posts and results, and per-company fine-tuning.
 

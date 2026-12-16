@@ -4,16 +4,37 @@ export const creativeDirections = {
   collage:'Collage', corporate:'Corporate', infographic:'Infographic'
 } as const;
 export type CreativeDirection = keyof typeof creativeDirections;
+/** Social platforms every new client starts with. */
 export const platforms = ['linkedin', 'instagram', 'facebook'] as const;
-export type Platform = typeof platforms[number];
-export const platformName = { linkedin: 'LinkedIn', instagram: 'Instagram', facebook: 'Facebook' };
+/** Every platform a client can post to; Google Business Profile is opt-in. */
+export const allPlatforms = ['linkedin', 'instagram', 'facebook', 'google_business'] as const;
+export type Platform = typeof allPlatforms[number];
+export const platformName: Record<Platform,string> = { linkedin: 'LinkedIn', instagram: 'Instagram', facebook: 'Facebook', google_business: 'Google Business' };
+/** Most images per post each platform accepts. Mirrors social.MAX_IMAGES. */
+export const maxImages: Record<Platform,number> = { instagram: 10, facebook: 10, linkedin: 20, google_business: 1 };
+/** Poster size per platform. Mirrors creative.PLATFORM_SIZES. */
+export const posterSize: Record<Platform,string> = { instagram: '4:5 portrait', facebook: '4:5 portrait', linkedin: '1:1 square', google_business: '4:3 landscape' };
 export type Status = 'generating' | 'draft' | 'awaiting_approval' | 'approved' | 'scheduled' | 'publishing' | 'published' | 'rejected' | 'failed';
 export const statusName: Record<Status,string> = {
   generating: 'Generating', draft: 'Draft', awaiting_approval: 'Awaiting approval', approved: 'Approved',
   scheduled: 'Scheduled', publishing: 'Publishing', published: 'Published', rejected: 'Rejected', failed: 'Failed'
 };
-export type User = {id:number; name:string; email:string};
-export type Business = {id:number; name:string; timezone:string; notifications:boolean; role:'owner'|'editor'};
+export type User = {id:number; name:string; email:string; is_admin?:boolean; totp_enabled?:boolean};
+export type Support = {name:string; phone:string; email:string};
+export type Pack = 'basic'|'max';
+export type Section = 'comments'|'ads'|'analytics'|'insights';
+export const sectionName: Record<Section,string> = {comments:'Comments', ads:'Ads', analytics:'Analytics', insights:'Insights'};
+// Sections each pack includes, beyond the basics every client has. Mirrors core.PACK_FEATURES.
+export const packSections: Record<Pack,Section[]> = {basic:['comments'], max:['comments','ads','analytics','insights']};
+export const packName: Record<Pack,string> = {basic:'Basic', max:'Max'};
+export type Business = {id:number; name:string; timezone:string; notifications:boolean; role:'owner'|'editor'|'admin';
+  pack:Pack; status:'active'|'suspended'; hidden_sections:Section[]; whatsapp:string; whatsapp_alerts:boolean};
+/** Owners and account managers can approve spending and change settings. */
+export function canManage(business:Business) { return business.role==='owner'||business.role==='admin'; }
+/** Whether a section shows in the menu: account managers see every section; clients see their pack minus what they hid. */
+export function showsSection(business:Business, section:Section) {
+  return business.role==='admin' || (packSections[business.pack].includes(section) && !business.hidden_sections.includes(section));
+}
 export type Profile = {
   name:string; description:string; industry:string; website:string; offerings:string; audience:string; location:string;
   contact:string; voice:string; language:string; primary:string; secondary:string; goals:string; verified_claims:string; platforms:Platform[];
@@ -29,27 +50,33 @@ export type Account = {
 export type Post = {
   id:number; platform:Platform; topic:string; category:string; caption:string; hashtags:string[]; status:Status;
   scheduled_at:string|null; created_at:string; published_at:string|null; revision:number; media_ids:number[];
-  account_id:number|null; creative:{headline?:string; call_to_action?:string; image_prompt?:string; image_error?:string; supporting_text?:string; direction?:CreativeDirection|'auto'};
+  account_id:number|null; creative:{headline?:string; call_to_action?:string; image_prompt?:string; image_error?:string; supporting_text?:string;
+    direction?:CreativeDirection|'auto'; slides?:{headline:string;text?:string}[]; checks?:Check[]; experiment?:boolean};
   error:string|null; uncertain:boolean; history?:{action:string;actor:string|null;created_at:string}[];
 };
+/** A draft quality check: something the reviewer should look at before approving. */
+export type Check = {level:'warning'|'info'; message:string};
+export type BrandKit = {font:'sans'|'serif'|'rounded'|'condensed'; artwork:'ai'|'library'|'mixed'; default_cta:string; show_contact:boolean};
+export const defaultBrandKit: BrandKit = {font:'sans', artwork:'ai', default_cta:'', show_contact:true};
+export type LibraryPhoto = {id:number; label:string; width:number; height:number; archived:boolean; used_count:number; created_at:string};
 export type AISettings = {
   text_engine:'ollama'|'server'|'claude';claude_model:string;ollama_url:string;model:string;server_url:string;server_model:string;
   image_mode:'template'|'comfyui'|'claude';image_url:string;image_model:string;image_family:'sdxl'|'qwen_image'|'z_image';image_text_encoder:string;image_vae:string;
   width:number;height:number;timeout:number;steps:number;temperature:number;image_timeout:number;reference_strength:number;frequency:string;
-  custom_days:number[];run_hour:number;batch_size:number;
+  custom_days:number[];run_hour:number;batch_size:number;carousel_every:number;
 };
 export type Notice = {id:number;kind:string;message:string;created_at:string;read_at:string|null};
 export type Snapshot = {
-  business:Business; profile:{details:Profile;logo_id:number|null;reference_id:number|null;strategy:{objective?:string;positioning?:string;pillars?:string[]}};
-  ai:{settings:AISettings;next_run_at:string|null}; counts:Partial<Record<Status,number>>; accounts:Account[];
+  business:Business; profile:{details:Profile;logo_id:number|null;reference_id:number|null;brand_kit:Partial<BrandKit>;strategy:{objective?:string;positioning?:string;pillars?:string[]}};
+  ai:{settings:AISettings;next_run_at:string|null;editable:boolean}; counts:Partial<Record<Status,number>>; accounts:Account[];
   posts:Post[]; notifications:Notice[]; providers:Record<Platform,boolean>;public_media_configured:boolean;
-  badges:{comments:number;ads:number}; sandbox:boolean;
+  badges:{comments:number;ads:number}; sandbox:boolean; messaging:boolean; whatsapp_configured:boolean;
   jobs:{id:number;state:string;mode:string;source:string;error:string|null;created_at:string}[];
 };
 
 export type GrowthSettings = {
   auto_reply:boolean; auto_reply_categories:('doubt'|'praise')[]; min_confidence:number; max_auto_replies_per_hour:number;
-  comment_sync_minutes:number; comment_window_days:number; learning_enabled:boolean; learning_days:number;
+  comment_sync_minutes:number; comment_window_days:number; learning_enabled:boolean; learning_every_posts:number;
   ads_monthly_cap:number; ads_max_daily_budget:number;
 };
 export type AdProvider = 'meta_ads'|'google_ads';
@@ -72,7 +99,7 @@ export const commentCategoryName: Record<CommentCategory,string> = {
 };
 export type CommentStatus = 'new'|'awaiting_approval'|'approved'|'sending'|'replied'|'skipped'|'hidden'|'failed';
 export type SocialComment = {
-  id:number; post_id:number; platform:Platform; author:string; message:string; commented_at:string; category:CommentCategory|null;
+  id:number; post_id:number|null; kind:'comment'|'message'; platform:Platform; author:string; message:string; commented_at:string; category:CommentCategory|null;
   sentiment:'positive'|'neutral'|'negative'|null; confidence:number|null; summary:string; status:CommentStatus; reply:string;
   auto_replied:boolean; replied_at:string|null; error:string|null; is_test:boolean; topic:string;
 };
@@ -90,13 +117,19 @@ export function money(value:number|string, currency:string) {
 export function root(id:number) { return '/api/businesses/'+id; }
 export function media(id:number, mid:number) { return root(id)+'/media/'+mid; }
 
+/** An API error that keeps the response body, for errors that carry extra fields (such as needs_code). */
+export class ApiError extends Error {
+  constructor(message:string, public data:Record<string,unknown>, public status:number) { super(message); }
+}
+
 export async function api<T>(path:string, method = 'GET', body?:unknown):Promise<T> {
   const multipart = body instanceof FormData;
   const response = await fetch(path,{method,headers:{
     'X-Postroom':'1', ...(body !== undefined && !multipart ? {'Content-Type':'application/json'} : {})
   },body:body === undefined ? undefined : multipart ? body : JSON.stringify(body)});
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.detail || 'The request could not be completed.');
+  let result:Record<string,unknown> = {};
+  try { result = await response.json(); } catch { /* an empty or non-JSON error body */ }
+  if (!response.ok) throw new ApiError(String(result.detail || 'The request could not be completed.'), result, response.status);
   return result as T;
 }
 

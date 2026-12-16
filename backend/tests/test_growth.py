@@ -24,13 +24,14 @@ class GrowthTests(unittest.TestCase):
                    VALUES (%s,'facebook','page-1','Test Page',%s,true) RETURNING *""",
                 (self.bid, core.cipher().encrypt(b"page-token").decode())).fetchone()
 
-    def published(self, account_id=None, topic="Python practice", external="page-1_post-1", likes=None, media_ids=()):
+    def published(self, account_id=None, topic="Python practice", external="page-1_post-1", likes=None, media_ids=(),
+                  days_ago=4, category="Educational"):
         with core.db() as conn:
             post = conn.execute(
                 """INSERT INTO posts(business_id,platform,topic,category,caption,hashtags,account_id,status,external_id,
-                   published_at,media_ids) VALUES (%s,'facebook',%s,'Educational','Build a Python practice habit.',
-                   ARRAY['#Python'],%s,'published',%s,now(),%s) RETURNING *""",
-                (self.bid, topic, account_id, external, list(media_ids))).fetchone()
+                   published_at,media_ids) VALUES (%s,'facebook',%s,%s,'Build a Python practice habit.',
+                   ARRAY['#Python'],%s,'published',%s,now()-make_interval(days=>%s),%s) RETURNING *""",
+                (self.bid, topic, category, account_id, external, days_ago, list(media_ids))).fetchone()
             if likes is not None:
                 conn.execute("INSERT INTO metrics(business_id,post_id,values) VALUES (%s,%s,%s)",
                              (self.bid, post["id"], core_json({"reactions": likes, "comments": 1})))

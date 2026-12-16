@@ -1,6 +1,6 @@
-import type {ReactNode} from 'react';
-import {Facebook, Instagram, Linkedin, PanelsTopLeft, Sparkles} from 'lucide-react';
-import {media, platformName, statusName, type Platform, type Post, type Status} from './data';
+import {useState,type ReactNode} from 'react';
+import {AlertTriangle, Check, Copy, Facebook, Info, Instagram, Layers, Linkedin, MapPin, PanelsTopLeft, Sparkles} from 'lucide-react';
+import {media, platformName, statusName, type Check as QualityCheck, type Platform, type Post, type Status} from './data';
 
 export const APP_NAME = 'TwoByte Ads';
 
@@ -8,7 +8,7 @@ export function Brand() {
   return <span className="brand"><img className="brand-mark" src="/assets/twobyte-mark.svg" alt="" width={52} height={28}/><span>{APP_NAME}</span></span>;
 }
 export function PlatformIcon({platform}:{platform:Platform}) {
-  const Icon = {linkedin:Linkedin,instagram:Instagram,facebook:Facebook}[platform];
+  const Icon = {linkedin:Linkedin,instagram:Instagram,facebook:Facebook,google_business:MapPin}[platform];
   return <span className={'platform-icon '+platform} title={platformName[platform]}><Icon size={15}/></span>;
 }
 export function PlatformLabel({platform}:{platform:Platform}) {
@@ -25,6 +25,21 @@ export function Empty({title,body,action}:{title:string;body:string;action?:Reac
 }
 export function Creative({post,businessId}:{post:Post;businessId:number}) {
   return post.media_ids[0]
-    ? <img className="creative" alt={post.creative.headline || post.topic} src={media(businessId,post.media_ids[0])}/>
+    ? <span className="creative-wrap"><img className="creative" alt={post.creative.headline || post.topic} src={media(businessId,post.media_ids[0])}/>
+      {post.media_ids.length>1&&<span className="slide-count" title={post.media_ids.length+' slides'}><Layers size={13}/>{post.media_ids.length}</span>}</span>
     : <div className={'creative placeholder '+post.platform}><Sparkles size={22}/><span>{post.topic}</span></div>;
+}
+/** Automatic checks on a draft (invented prices, promises, other phone numbers…). */
+export function Checks({checks,compact=false}:{checks?:QualityCheck[];compact?:boolean}) {
+  if(!checks?.length)return null;
+  const warnings=checks.filter(c=>c.level==='warning').length;
+  if(compact)return warnings?<span className="check-badge" title={checks.map(c=>c.message).join('\n')}><AlertTriangle size={13}/> {warnings} to check</span>:null;
+  return <ul className="checks">{checks.map((c,i)=><li key={i} className={c.level}>{c.level==='warning'?<AlertTriangle size={14}/>:<Info size={14}/>}{c.message}</li>)}</ul>;
+}
+/** A one-time sign-in link with a copy button. */
+export function CopyLink({url,note}:{url:string;note:string}) {
+  const [copied,setCopied]=useState(false);
+  return <div className="copy-link"><small>{note}</small><div className="copy-row"><input readOnly value={url} aria-label="One-time link" onFocus={e=>e.target.select()}/>
+    <button type="button" className="button small" onClick={()=>void navigator.clipboard.writeText(url).then(()=>setCopied(true))}>
+      {copied?<><Check size={14}/> Copied</>:<><Copy size={14}/> Copy</>}</button></div></div>;
 }
