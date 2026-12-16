@@ -7,7 +7,7 @@ on:
 
 jobs:
   backend:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # Playwright (poster rendering) has no Chromium build for ubuntu-latest (26.04) yet
     services:
       postgres:
         image: postgres:16
@@ -45,7 +45,7 @@ jobs:
           POSTROOM_BROWSER_CHANNEL: chromium
 
   frontend:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
