@@ -76,8 +76,19 @@ def art_prompt(profile, brief, direction):
     return (
         f"{subject}. {DIRECTIONS[direction]}. Visual context: {scene}. "
         "One focal artwork for a designed advertisement, subject fully visible, clean forms and balanced edges. "
-        "Artwork only, no finished poster, no captions, no brand marks."
+        "Artwork only, no finished poster, no captions, no brand marks. No text, letters, numbers or writing "
+        "anywhere: boards, books, papers and screens are blank or show simple shapes."
     )
+
+
+def contact_line(profile, cta):
+    """The poster's contact line, left out when the call to action already says the same (or gives the number)."""
+    contact = profile.get("contact") or profile.get("website") or ""
+    plain = lambda text: re.sub(r"[^a-z0-9]", "", text.lower())
+    number = re.sub(r"\D", "", contact)[-10:]
+    if contact and (plain(contact) in plain(cta) or (len(number) == 10 and number in re.sub(r"\D", "", cta))):
+        return ""
+    return contact
 
 
 def art_dimensions(direction):
@@ -131,7 +142,7 @@ def compose(profile, brief, dimensions, artwork, logo=None, *, font="sans", coun
         "headline":brief.get("headline") or topic,
         "support":brief.get("supporting_text") or "",
         "cta":brief.get("call_to_action") or "",
-        "contact":profile.get("contact") or profile.get("website") or "",
+        "contact":contact_line(profile,brief.get("call_to_action") or ""),
         "art":embedded_image(artwork), "logo":embedded_image(logo),
         "font":FONTS.get(font,FONTS["sans"]), "counter":counter,
     }

@@ -56,7 +56,7 @@ export function ReviewLink({token}:{token:string}) {
                 <div className="actions"><button className="primary" disabled={busy!==null||(mode[post.id]==='change'&&!(text[post.id]??'').trim())}
                   onClick={()=>void decide(post,mode[post.id]!)}>{mode[post.id]==='change'?'Send changes':'Reject'}</button>
                   <button className="text-button" onClick={()=>setMode(m=>({...m,[post.id]:undefined}))}>Back</button></div></div>
-              :<div className="review-actions"><button className="primary" disabled={busy!==null} onClick={()=>void decide(post,'approve')}><Check size={18}/> Approve</button>
+              :<div className="review-actions"><button className="primary" disabled={busy!==null} onClick={()=>void decide(post,'approve')}><Check size={18}/> {post.checks.some(c=>c.level==='problem')?'Approve anyway':'Approve'}</button>
                 <button className="button" disabled={busy!==null} onClick={()=>setMode(m=>({...m,[post.id]:'change'}))}><MessageSquareText size={18}/> Change</button>
                 <button className="button" disabled={busy!==null} onClick={()=>setMode(m=>({...m,[post.id]:'reject'}))}><X size={18}/> Reject</button></div>}
             </div></article>;})}

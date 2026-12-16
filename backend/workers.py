@@ -4,12 +4,13 @@ import os
 import random
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import httpx
 from psycopg.types.json import Jsonb
 
-from . import core, creative as design, growth, media, quality, social, whatsapp
+from . import core, creative as design, gpu, growth, media, quality, social, whatsapp
 from .ai import GenerationError, Ollama, engine, fingerprint, next_run, similar_topics, slots
 from .schemas import AIConfig, BrandKit
 from .workflow import snapshot
@@ -18,6 +19,10 @@ log = logging.getLogger("postroom.worker")
 GEN_LOCK = 292231
 MAX_ATTEMPTS = 3
 PUB_LOCK = 292232
+
+
+class ArtworkWaiting(Exception):
+    """The image service went away (the GPU window ended or the pod stopped): try the picture again later."""
 
 
 def experiment_count(count, guidance):
@@ -90,10 +95,10 @@ def render_set(brand, creative, platform=None):
     if artwork is None:
         artwork = reference
         if cfg.image_mode in {"comfyui","claude"}:
-            if cfg.image_mode == "comfyui" and cfg.text_engine == "ollama":
-                Ollama(cfg).release()  # free the GPU for the image model
             try:
                 artwork = design.generate_art(brand["details"],creative,cfg,reference)
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                raise ArtworkWaiting("The image service is not reachable.") from exc
             except httpx.HTTPError as exc:
                 raise media.ImageServiceError("ComfyUI artwork generation failed. Check the service and the image model files.") from exc
         if artwork is not None and not isinstance(artwork,str):
@@ -125,7 +130,64 @@ def render(brand, creative, platform=None):
     return render_set(brand,creative,platform)[0]
 
 
+def text_concurrency():
+    """How many text requests go to the model at once. 1 suits Ollama on one GPU; a vLLM server batches
+    many requests together, so 8 or more is much faster there."""
+    return max(1, int(os.getenv("TEXT_CONCURRENCY", "1")))
+
+
+def parallel(task, items):
+    workers = min(text_concurrency(), len(items))
+    if workers <= 1:
+        return [task(item) for item in items]
+    with ThreadPoolExecutor(workers) as pool:
+        return list(pool.map(task, items))
+
+
+def reviewing():
+    """A second model read of every draft. Worth it on a GPU server; it doubles the text time on a laptop."""
+    return os.getenv("AI_REVIEW", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def draft_checks(model, profile, platform, copy):
+    hashtags = [] if platform == "google_business" else copy.hashtags
+    creative = copy.model_dump(exclude={"caption","hashtags"})
+    issues = quality.check(profile,platform,copy.caption,hashtags,creative)
+    if reviewing():
+        try:
+            review = model.review(profile,platform,copy.model_dump())
+            issues += [{"level":item.level,"message":"Reviewer: " + item.message} for item in review.issues]
+        except GenerationError as exc:
+            log.warning("Draft review failed: %s",exc)
+    return issues
+
+
+def checked_draft(model, profile, idea, platform, **options):
+    """Write a draft; when it breaks a rule, show the writer what's wrong and let it fix it once.
+    Keeps whichever version has fewer problems, so a fix can't make things worse."""
+    copy = model.draft(profile,idea,platform,**options)
+    copy.supporting_text = quality.tidy_support(copy.supporting_text)
+    issues = draft_checks(model,profile,platform,copy)
+    found = quality.problems(issues)
+    if not found:
+        return copy, issues
+    fix = "Fix these problems: " + " ".join(issue["message"] for issue in found)
+    request = (options.get("instructions") or "").strip()
+    retry = dict(options, instructions=(request + " " + fix).strip() if request else fix,
+                 previous=copy.model_dump(include={"caption","headline","supporting_text","call_to_action","slides"}))
+    try:
+        fixed = model.draft(profile,idea,platform,**retry)
+    except GenerationError:
+        return copy, issues
+    fixed.supporting_text = quality.tidy_support(fixed.supporting_text)
+    again = draft_checks(model,profile,platform,fixed)
+    log.info("Draft had %s problem(s); the rewrite has %s",len(found),len(quality.problems(again)))
+    return (fixed, again) if len(quality.problems(again)) < len(found) else (copy, issues)
+
+
 def plan(job, brand, model):
+    """Text phase of a content plan: ideas and every draft's copy. Posts are saved straight away, waiting
+    for their pictures, which the image phase draws for all clients together."""
     business_id = job["business_id"]
     with core.db() as conn:
         recent = conn.execute("SELECT title FROM topics WHERE business_id=%s ORDER BY id DESC LIMIT 80",
@@ -135,6 +197,7 @@ def plan(job, brand, model):
                AND status<>'rejected'""",(business_id,)
         ).fetchall()
         guidance = growth.active_guidance(conn,business_id)
+        examples = growth.examples(conn,business_id)
     excluded = [row["title"] for row in recent[:22]]
     trials = experiment_count(job["count"],guidance)
     ideas = model.strategy(brand["details"],excluded,job["count"],job["days"],guidance=guidance,experiments=trials)
@@ -169,38 +232,27 @@ def plan(job, brand, model):
     def carousel(index, platform):
         return bool(cfg.carousel_every) and (index + 1) % cfg.carousel_every == 0 and platform != "google_business"
 
-    copies = [
-        (idea, platform, model.draft(brand["details"],idea.model_dump(),platform,
-                                     guidance="" if idea.topic in experiments else guidance,
-                                     carousel=carousel(index,platform)))
-        for index, idea in enumerate(unique) for platform in [platforms[index % len(platforms)]]
-    ]
+    work = [(index, idea, platforms[index % len(platforms)]) for index, idea in enumerate(unique)]
+    copies = parallel(lambda item: (item[1], item[2], *checked_draft(
+        model, brand["details"], item[1].model_dump(), item[2], guidance="" if item[1].topic in experiments else guidance,
+        carousel=carousel(item[0], item[2]), examples=examples)), work)
     dates = slots(len(copies),job["days"],brand["timezone"],{x["scheduled_at"] for x in occupied})
     with core.db() as conn:
         conn.execute("UPDATE profiles SET strategy=%s WHERE business_id=%s",
                      (Jsonb(ideas.model_dump(exclude={"ideas"}) | {"model":cfg.model}),business_id))
-    count = image_errors = 0
+    count = 0
     directions = Counter()
-    # Each draft is saved as soon as its artwork is ready, so the client sees drafts arrive one by one
-    # and a cancelled or failed plan keeps what was already made.
-    for (idea,platform,copy),scheduled_at in zip(copies,dates):
+    for (idea,platform,copy,issues),scheduled_at in zip(copies,dates):
         if cancelled(job["id"]):
             break
-        creative = copy.model_dump(exclude={"caption","hashtags"}) | {"topic":idea.topic}
+        creative = copy.model_dump(exclude={"caption","hashtags"}) | {"topic":idea.topic,"needs_art":True}
         if idea.topic in experiments:
             creative["experiment"] = True
         direction = design.choose_direction(brand["details"],idea.topic,copy.direction,directions)
         directions[direction] += 1
         creative["direction"] = direction
         hashtags = [] if platform == "google_business" else copy.hashtags
-        creative["checks"] = quality.check(brand["details"],platform,copy.caption,hashtags,creative)
-        image_result = []
-        try:
-            image_result = render_set(brand,creative,platform)
-        except (media.ImageServiceError, OSError, ValueError) as exc:
-            log.warning("Artwork generation failed for business %s: %s",business_id,str(exc))
-            image_errors += 1
-            creative["image_error"] = str(exc)
+        creative["checks"] = issues
         with core.db() as conn:
             topic = conn.execute(
                 """INSERT INTO topics(business_id,title,category,fingerprint) VALUES (%s,%s,%s,%s)
@@ -211,28 +263,21 @@ def plan(job, brand, model):
                 continue
             idea_row = conn.execute("INSERT INTO ideas(business_id,topic_id,angle) VALUES (%s,%s,%s) RETURNING id",
                                     (business_id,topic["id"],idea.angle)).fetchone()
-            images = [media.write_media(conn,business_id,"creative",*item)["id"] for item in image_result]
             account = conn.execute(
                 "SELECT id FROM accounts WHERE business_id=%s AND platform=%s AND is_default AND status='connected'",
                 (business_id,platform)
             ).fetchone()
             conn.execute(
-                """INSERT INTO posts(business_id,idea_id,platform,topic,category,caption,hashtags,creative,media_ids,
-                   scheduled_at,account_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                """INSERT INTO posts(business_id,idea_id,platform,topic,category,caption,hashtags,creative,
+                   scheduled_at,account_id,status,job_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'generating',%s)""",
                 (business_id,idea_row["id"],platform,idea.topic,idea.category,copy.caption,hashtags,Jsonb(creative),
-                 images,scheduled_at,account["id"] if account else None)
+                 scheduled_at,account["id"] if account else None,job["id"])
             )
-            conn.execute("UPDATE generation_jobs SET done_count=done_count+1 WHERE id=%s",(job["id"],))
             count += 1
     with core.db() as conn:
-        core.audit(conn,business_id,"generation.completed",count=count,source=job["source"],model=cfg.model)
-        if count:
-            core.notify(conn,business_id,"drafts_ready",f"{count} new drafts are ready for approval.")
-            whatsapp.drafts_ready(conn,business_id,count)
-        if image_errors:
-            core.notify(conn,business_id,"generation_failed",
-                        f"{image_errors} creatives could not be generated. Open the drafts to retry or upload a creative.")
-        conn.execute("UPDATE generation_jobs SET state='done' WHERE id=%s AND state='running'",(job["id"],))
+        core.audit(conn,business_id,"generation.written",count=count,source=job["source"],model=cfg.model)
+        conn.execute("UPDATE generation_jobs SET state=%s WHERE id=%s AND state='running'",
+                     ("drawing" if count else "done",job["id"]))
 
 
 def cancelled(job_id):
@@ -241,103 +286,252 @@ def cancelled(job_id):
 
 
 def regenerate(job, brand, model):
-    """Redo the image, or rewrite the copy. A rewrite with instructions, or a change to a carousel,
-    also redraws the posters with the new text (keeping the artwork when it was saved)."""
+    """Text phase of a regeneration. A new picture, or new text on a poster, waits for the image phase;
+    a caption-only rewrite is finished here."""
     with core.db() as conn:
         post = conn.execute("SELECT * FROM posts WHERE business_id=%s AND id=%s",
                             (job["business_id"],job["post_id"])).fetchone()
         guidance = growth.active_guidance(conn,job["business_id"])
+        examples = growth.examples(conn,job["business_id"])
     creative = dict(post["creative"],topic=post["topic"])
     caption, hashtags = post["caption"], post["hashtags"]
-    images = None
+    needs_art = False
     if job["mode"]=="image":
         creative.pop("artwork_id",None)  # a new image means new artwork
-        images = render_set(brand,creative,post["platform"])
+        needs_art = True
     else:
         idea = {"topic":post["topic"],"category":post["category"],"angle":"Develop a fresh take on the current topic."}
         carousel = job["mode"] == "carousel" or bool(creative.get("slides"))
         previous = {"caption":post["caption"],"headline":creative.get("headline",""),
                     "slides":creative.get("slides",[])} if job["instructions"] else None
-        copy = model.draft(brand["details"],idea,post["platform"],guidance=guidance,instructions=job["instructions"],
-                           carousel=carousel,previous=previous)
+        copy, _ = checked_draft(model,brand["details"],idea,post["platform"],guidance=guidance,
+                                instructions=job["instructions"],carousel=carousel,previous=previous,examples=examples)
         caption = copy.caption
         hashtags = [] if post["platform"] == "google_business" else copy.hashtags
-        redraw = bool(job["instructions"]) or job["mode"] == "carousel" or not post["media_ids"]
-        if redraw:
+        if bool(job["instructions"]) or job["mode"] == "carousel" or not post["media_ids"]:
             creative.update(copy.model_dump(exclude={"caption","hashtags"}))
             if not carousel:
                 creative.pop("slides",None)
-            if post["media_ids"] or job["mode"] == "carousel":
-                images = render_set(brand,creative,post["platform"])
+            needs_art = bool(post["media_ids"]) or job["mode"] == "carousel"
     creative["checks"] = quality.check(brand["details"],post["platform"],caption,hashtags,creative)
+    with core.db() as conn:
+        if needs_art:
+            creative["needs_art"] = True
+            conn.execute("""UPDATE posts SET caption=%s,hashtags=%s,creative=%s,job_id=%s
+                            WHERE id=%s AND revision=%s AND status='generating'""",
+                         (caption,hashtags,Jsonb(creative),job["id"],post["id"],job["revision"]))
+            conn.execute("UPDATE generation_jobs SET state='drawing' WHERE id=%s AND state='running'",(job["id"],))
+            return
+        conn.execute(
+            """UPDATE posts SET caption=%s,hashtags=%s,creative=%s,status='awaiting_approval',error=NULL
+               WHERE id=%s AND revision=%s AND status='generating'""",
+            (caption,hashtags,Jsonb(creative),post["id"],job["revision"]))
+        conn.execute("UPDATE generation_jobs SET state='done' WHERE id=%s AND state='running'",(job["id"],))
+        regenerated(conn,job,post)
+
+
+def regenerated(conn, job, post):
+    core.audit(conn,job["business_id"],"post.regenerated",post_id=post["id"],mode=job["mode"],
+               instructions=job["instructions"] or None)
+    core.notify(conn,job["business_id"],"drafts_ready",f"“{post['topic']}” is ready for another review.")
+    whatsapp.drafts_ready(conn,job["business_id"],1)
+
+
+def draw(post, job):
+    """Image phase for one post: artwork (or the saved artwork, for new poster text) and the finished posters."""
+    with core.db() as conn:
+        brand = load_brand(conn,job["business_id"])
+    creative = dict(post["creative"],topic=post["topic"])
+    creative.pop("needs_art",None)
+    creative.pop("art_attempts",None)
+    images, failure = None, ""
+    if (post["creative"].get("art_attempts") or 0) > MAX_ATTEMPTS:
+        failure = "The picture could not be made after several tries. Regenerate the image or upload one."
+    else:
+        try:
+            images = render_set(brand,creative,post["platform"])
+        except ArtworkWaiting:
+            with core.db() as conn:
+                conn.execute("""UPDATE posts SET creative=jsonb_set(creative,'{art_attempts}',to_jsonb(%s::int))
+                                WHERE id=%s""",(post["creative"]["art_attempts"] - 1,post["id"]))
+            raise
+        except (media.ImageServiceError, OSError, ValueError) as exc:
+            log.warning("Artwork generation failed for business %s: %s",job["business_id"],str(exc))
+            failure = str(exc)
+    regeneration = bool(job["post_id"])
     with core.db() as conn:
         media_ids = post["media_ids"]
         if images is not None:
             media_ids = [media.write_media(conn,job["business_id"],"creative",*item)["id"] for item in images]
             creative.pop("image_error",None)
+        elif not regeneration:
+            creative["image_error"] = failure
         conn.execute(
-            """UPDATE posts SET caption=%s,hashtags=%s,media_ids=%s,creative=%s,status='awaiting_approval',error=NULL
+            """UPDATE posts SET media_ids=%s,creative=%s,status='awaiting_approval',error=%s
                WHERE id=%s AND revision=%s AND status='generating'""",
-            (caption,hashtags,media_ids,Jsonb(creative),post["id"],job["revision"])
-        )
-        conn.execute("UPDATE generation_jobs SET state='done' WHERE id=%s AND state='running'",(job["id"],))
-        core.audit(conn,job["business_id"],"post.regenerated",post_id=post["id"],mode=job["mode"],
-                   instructions=job["instructions"] or None)
-        core.notify(conn,job["business_id"],"drafts_ready",f"“{post['topic']}” is ready for another review.")
-        whatsapp.drafts_ready(conn,job["business_id"],1)
+            (media_ids,Jsonb(creative),failure if regeneration and failure else None,post["id"],post["revision"]))
+        conn.execute("UPDATE generation_jobs SET done_count=done_count+1 WHERE id=%s",(job["id"],))
+        if conn.execute("SELECT 1 FROM posts WHERE job_id=%s AND status='generating' AND deleted_at IS NULL LIMIT 1",
+                        (job["id"],)).fetchone():
+            return
+        finish(conn,job,regeneration,post,failure)
+
+
+def finish(conn, job, regeneration, post=None, failure=""):
+    """Every picture of the job is drawn: close it and tell the client once."""
+    if regeneration and failure:
+        conn.execute("UPDATE generation_jobs SET state='failed',error=%s WHERE id=%s",(failure,job["id"]))
+        core.notify(conn,job["business_id"],"generation_failed",failure)
+        core.audit(conn,job["business_id"],"generation.failed",post_id=job["post_id"],reason=failure)
+        return
+    conn.execute("UPDATE generation_jobs SET state='done' WHERE id=%s AND state='drawing'",(job["id"],))
+    if regeneration:
+        regenerated(conn,job,post)
+        return
+    made = conn.execute("""SELECT count(*) AS n,count(*) FILTER (WHERE creative ? 'image_error') AS failed
+                           FROM posts WHERE job_id=%s AND deleted_at IS NULL""",(job["id"],)).fetchone()
+    core.audit(conn,job["business_id"],"generation.completed",count=made["n"],source=job["source"])
+    if made["n"]:
+        core.notify(conn,job["business_id"],"drafts_ready",f"{made['n']} new drafts are ready for approval.")
+        whatsapp.drafts_ready(conn,job["business_id"],made["n"])
+    if made["failed"]:
+        core.notify(conn,job["business_id"],"generation_failed",
+                    f"{made['failed']} creatives could not be generated. Open the drafts to retry or upload a creative.")
+
+
+# ---------- the two phases ----------
+
+ACTIVE = "j.business_id IN (SELECT id FROM businesses WHERE status='active')"
+# Small regenerations go first; then clients take turns, starting with the one served least recently.
+QUEUE = f"""SELECT j.id FROM generation_jobs j WHERE j.state='queued' AND j.ready_at<=now() AND {ACTIVE}
+            AND (%(all)s OR j.post_id IS NOT NULL)
+            ORDER BY (j.mode='plan'),
+                     (SELECT max(g.started_at) FROM generation_jobs g WHERE g.business_id=j.business_id AND g.id<>j.id) NULLS FIRST,
+                     j.id"""
+DRAWING = f"""SELECT p.* FROM posts p JOIN generation_jobs j ON j.id=p.job_id
+              WHERE p.status='generating' AND p.creative ? 'needs_art' AND p.deleted_at IS NULL
+                AND j.state='drawing' AND {ACTIVE} AND (%(all)s OR j.post_id IS NOT NULL)
+              ORDER BY (j.mode='plan'),j.id,p.id"""
+# Models loaded by the phase that ran last, released when the other phase starts so it gets the whole GPU.
+loaded = {"phase":None,"configs":{}}
+
+
+def switch(phase, cfg=None):
+    """Free the other phase's model when the phase changes, so each phase has the whole GPU (a 4 GB card can't
+    hold both). Also frees it for this client's settings, in case the worker restarted between phases."""
+    if loaded["phase"] != phase:
+        configs = {item.model_dump_json(): item for item in [*loaded["configs"].values(), *([cfg] if cfg else [])]}
+        for item in configs.values():
+            if phase == "draw" and item.text_engine == "ollama":
+                Ollama(item).release()
+            if (phase == "text" or (phase == "idle" and loaded["phase"] == "draw")) and item.image_mode == "comfyui":
+                media.ComfyUI(item).release()
+        loaded["configs"] = {}
+    loaded["phase"] = phase
+    if cfg is not None:
+        loaded["configs"][cfg.model_dump_json()] = cfg
+
+
+def run_text(job):
+    cfg = None
+    try:
+        with core.db() as conn:
+            brand = load_brand(conn,job["business_id"])
+        cfg = AIConfig.model_validate(brand["settings"])
+        switch("text",cfg)
+        model = engine(cfg)
+        if job["mode"]=="plan":
+            plan(job,brand,model)
+        else:
+            regenerate(job,brand,model)
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc,(GenerationError,media.ImageServiceError)) else "Generation failed. See the worker log."
+        if reason != str(exc):
+            log.error("Generation job %s failed with %s",job["id"],type(exc).__name__)
+        with core.db() as conn:
+            conn.execute("UPDATE generation_jobs SET state='failed',error=%s WHERE id=%s AND state='running'",(reason,job["id"]))
+            if job["post_id"]:
+                conn.execute(
+                    "UPDATE posts SET status='awaiting_approval',error=%s WHERE id=%s AND revision=%s AND status='generating'",
+                    (reason,job["post_id"],job["revision"])
+                )
+            core.notify(conn,job["business_id"],"generation_failed",reason)
+            core.audit(conn,job["business_id"],"generation.failed",post_id=job["post_id"],reason=reason)
+
+
+def draw_next(everything):
+    with core.db() as conn:
+        post = conn.execute(DRAWING + " LIMIT 1 FOR UPDATE OF p SKIP LOCKED",{"all":everything}).fetchone()
+        if not post:
+            return False
+        # Counted before drawing, so a picture that crashes the worker is not retried forever.
+        attempts = (post["creative"].get("art_attempts") or 0) + 1
+        conn.execute("UPDATE posts SET creative=jsonb_set(creative,'{art_attempts}',to_jsonb(%s::int)) WHERE id=%s",
+                     (attempts,post["id"]))
+        job = conn.execute("SELECT * FROM generation_jobs WHERE id=%s",(post["job_id"],)).fetchone()
+        brand = load_brand(conn,job["business_id"])
+    post["creative"]["art_attempts"] = attempts
+    switch("draw",AIConfig.model_validate(brand["settings"]))
+    try:
+        draw(post,job)
+    except ArtworkWaiting:
+        log.warning("Image service unreachable; post %s waits for the next try",post["id"])
+        return False
+    return True
 
 
 def generate_once():
+    """One step of work: text for queued jobs first (all clients), then pictures (all clients).
+
+    Within GPU windows only; in a quick window only regenerations run, so plans wait for the main window."""
     # The session-level lock spans both model calls and file composition across worker processes.
     with core.db() as guard:
         if not guard.execute("SELECT pg_try_advisory_lock(%s,hashtext(current_schema())) AS held",(GEN_LOCK,)).fetchone()["held"]:
             return False
         guard.commit()
+        window, until = gpu.current()
+        if window is None:
+            gpu.stop("the GPU window ended")
+            switch("idle")
+            return False
+        everything = window != "quick"
         with core.db() as conn:
             # A job still marked running was interrupted by a crash or restart. Retry it a few times, then give up,
             # so a job that crashes the worker can't block the queue forever.
             conn.execute("""UPDATE generation_jobs SET state='failed',error='Generation stopped repeatedly. Try again or contact support.'
                             WHERE state='running' AND attempts>=%s""",(MAX_ATTEMPTS,))
             conn.execute("UPDATE generation_jobs SET state='queued',started_at=NULL WHERE state='running'")
-            # Small regenerations go first; then clients take turns, starting with the one served least recently.
-            job = conn.execute(
-                """UPDATE generation_jobs SET state='running',started_at=now(),attempts=attempts+1 WHERE id=
-                   (SELECT j.id FROM generation_jobs j WHERE j.state='queued' AND j.ready_at<=now()
-                    AND j.business_id IN (SELECT id FROM businesses WHERE status='active')
-                    ORDER BY (j.mode='plan'),
-                             (SELECT max(g.started_at) FROM generation_jobs g WHERE g.business_id=j.business_id AND g.id<>j.id) NULLS FIRST,
-                             j.id
-                    LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *"""
-            ).fetchone()
-        if not job:
+            # A job whose remaining drafts were all deleted has nothing left to draw.
+            conn.execute("""UPDATE generation_jobs j SET state='done' WHERE state='drawing' AND NOT EXISTS
+                            (SELECT 1 FROM posts p WHERE p.job_id=j.id AND p.status='generating' AND p.deleted_at IS NULL)""")
+            writing = conn.execute(QUEUE + " LIMIT 1",{"all":everything}).fetchone()
+            drawing = None if writing else conn.execute(DRAWING + " LIMIT 1",{"all":everything}).fetchone()
+        if not writing and not drawing:
+            switch("idle")
+            gpu.idle()
             return False
-        cfg = None
-        try:
-            with core.db() as conn:
-                brand = load_brand(conn,job["business_id"])
-            cfg = AIConfig.model_validate(brand["settings"])
-            model = engine(cfg)
-            if job["mode"]=="plan":
-                plan(job,brand,model)
-            else:
-                regenerate(job,brand,model)
-        except Exception as exc:
-            reason = str(exc) if isinstance(exc,(GenerationError,media.ImageServiceError)) else "Generation failed. See the worker log."
-            if reason != str(exc):
-                log.error("Generation job %s failed with %s",job["id"],type(exc).__name__)
-            with core.db() as conn:
-                conn.execute("UPDATE generation_jobs SET state='failed',error=%s WHERE id=%s AND state='running'",(reason,job["id"]))
-                if job["post_id"]:
-                    conn.execute(
-                        "UPDATE posts SET status='awaiting_approval',error=%s WHERE id=%s AND revision=%s AND status='generating'",
-                        (reason,job["post_id"],job["revision"])
-                    )
-                core.notify(conn,job["business_id"],"generation_failed",reason)
-                core.audit(conn,job["business_id"],"generation.failed",post_id=job["post_id"],reason=reason)
-        finally:
-            if cfg and cfg.image_mode == "comfyui" and job["mode"] in {"image","plan"}:
-                media.ComfyUI(cfg).release()
+        if not gpu.ensure_running(until):
+            return False
+        gpu.worked()
+        if not writing:
+            return draw_next(everything)
+        with core.db() as conn:
+            jobs = conn.execute(
+                f"""UPDATE generation_jobs SET state='running',started_at=now(),attempts=attempts+1
+                    WHERE id IN ({QUEUE} LIMIT %(limit)s FOR UPDATE SKIP LOCKED) RETURNING *""",
+                {"all":everything,"limit":text_concurrency()}).fetchall()
+        parallel(run_text,jobs)
         return True
+
+
+def run_until_idle(limit=100):
+    """Run generation steps until nothing is left (tests and one-off runs)."""
+    worked = False
+    for _ in range(limit):
+        if not generate_once():
+            break
+        worked = True
+    return worked
 
 
 def finish_publication(conn, job, outcome, data, *, external_id=None, error=None, uncertain=False):
@@ -439,6 +633,7 @@ def main():
     parser.add_argument("mode",choices=["scheduler","generation","publication","growth"])
     args = parser.parse_args()
     core.validate_runtime()
+    gpu.windows()  # stop at start-up on an unreadable GPU_WINDOWS
     logging.basicConfig(level=logging.INFO)
     # The publication worker also sends WhatsApp messages: both are outbound sends that must not repeat.
     if args.mode == "publication":

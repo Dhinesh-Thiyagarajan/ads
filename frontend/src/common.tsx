@@ -32,9 +32,11 @@ export function Creative({post,businessId}:{post:Post;businessId:number}) {
 /** Automatic checks on a draft (invented prices, promises, other phone numbers…). */
 export function Checks({checks,compact=false}:{checks?:QualityCheck[];compact?:boolean}) {
   if(!checks?.length)return null;
+  const serious=checks.filter(c=>c.level==='problem').length;
   const warnings=checks.filter(c=>c.level==='warning').length;
-  if(compact)return warnings?<span className="check-badge" title={checks.map(c=>c.message).join('\n')}><AlertTriangle size={13}/> {warnings} to check</span>:null;
-  return <ul className="checks">{checks.map((c,i)=><li key={i} className={c.level}>{c.level==='warning'?<AlertTriangle size={14}/>:<Info size={14}/>}{c.message}</li>)}</ul>;
+  if(compact)return serious?<span className="check-badge problem" title={checks.map(c=>c.message).join('\n')}><AlertTriangle size={13}/> {serious} to fix</span>
+    :warnings?<span className="check-badge" title={checks.map(c=>c.message).join('\n')}><AlertTriangle size={13}/> {warnings} to check</span>:null;
+  return <ul className="checks">{checks.map((c,i)=><li key={i} className={c.level}>{c.level==='info'?<Info size={14}/>:<AlertTriangle size={14}/>}{c.message}</li>)}</ul>;
 }
 /** A one-time sign-in link with a copy button. */
 export function CopyLink({url,note}:{url:string;note:string}) {

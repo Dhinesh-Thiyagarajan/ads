@@ -59,7 +59,9 @@ export type Post = {
   error:string|null; uncertain:boolean; history?:{action:string;actor:string|null;created_at:string}[];
 };
 /** A draft quality check: something the reviewer should look at before approving. */
-export type Check = {level:'warning'|'info'; message:string};
+export type Check = {level:'problem'|'warning'|'info'; message:string};
+/** Drafts that break a rule (a guarantee, an unverified result, hijacked text) need a person to fix or overrule them. */
+export const problems = (post:{creative:{checks?:Check[]}}) => (post.creative.checks ?? []).filter(c=>c.level==='problem');
 export type BrandKit = {font:'sans'|'serif'|'rounded'|'condensed'; artwork:'ai'|'library'|'mixed'; default_cta:string; show_contact:boolean};
 export const defaultBrandKit: BrandKit = {font:'sans', artwork:'ai', default_cta:'', show_contact:true};
 export type LibraryPhoto = {id:number; label:string; width:number; height:number; archived:boolean; used_count:number; created_at:string};
@@ -76,7 +78,21 @@ export type Snapshot = {
   posts:Post[]; notifications:Notice[]; providers:Record<Platform,boolean>;public_media_configured:boolean;
   badges:{comments:number;ads:number}; sandbox:boolean; messaging:boolean; whatsapp_configured:boolean;
   jobs:{id:number;state:string;mode:string;source:string;error:string|null;created_at:string}[];
+  gpu:{plans_ready_by:string|null;rewrites_ready_by:string|null};
 };
+
+export const ACTIVE_JOB = ['queued','running','drawing'];
+
+/** What to tell the client while drafts are being made. With a GPU schedule, when they will be ready. */
+export function generationNote(snap:Snapshot) {
+  const active = snap.jobs.filter(job=>ACTIVE_JOB.includes(job.state));
+  if (!active.length) return '';
+  const plan = active.some(job=>job.mode==='plan');
+  const ready = plan ? snap.gpu?.plans_ready_by : snap.gpu?.rewrites_ready_by;
+  const what = plan ? 'New drafts' : 'The changes you asked for';
+  if (ready) return `${what} will be ready by ${timeLabel(ready,snap.business.timezone,{weekday:'short',hour:'numeric',minute:'2-digit',hour12:true})}. We'll let you know.`;
+  return plan ? 'Content generation is in progress. Drafts appear here when ready.' : 'Your changes are being made. The post updates here when ready.';
+}
 
 export type GrowthSettings = {
   auto_reply:boolean; auto_reply_categories:('doubt'|'praise')[]; min_confidence:number; max_auto_replies_per_hour:number;

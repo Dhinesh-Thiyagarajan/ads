@@ -1,6 +1,6 @@
 import {Bell, CalendarDays, ChartNoAxesCombined, ChevronDown, CircleHelp, ClipboardCheck, Images, LayoutGrid, Lightbulb, Link2, LogOut, Megaphone, Menu, MessagesSquare, Plus, Settings2, Sparkles, Store, X} from 'lucide-react';
 import {useCallback,useEffect,useRef,useState,type FormEvent,type ReactNode} from 'react';
-import {ApiError,api,errorMessage,root,showsSection,timeLabel,type Business,type Post,type Profile,type Section,type Snapshot,type Support,type User} from './data';
+import {ApiError,api,errorMessage,generationNote,root,showsSection,timeLabel,type Business,type Post,type Profile,type Section,type Snapshot,type Support,type User} from './data';
 import {APP_NAME,Brand,Empty} from './common';
 import {Calendar,Overview,PlanDialog,Review} from './overview';
 import {Accounts,AI,Analytics,Contact,Editor,FormShell,ProfileForm,SettingsPage} from './manage';
@@ -213,7 +213,7 @@ export function App(){
         showOnboarding?<FormShell><ProfileForm key="onboarding" onSave={create} cancel={businesses.length?()=>setOnboard(false):undefined}/></FormShell>:
         !displayed?<div className="panel padded">{loadingError||'Loading workspace…'}</div>:<>
           {loadingError&&<div className="error">{loadingError}</div>}
-          {displayed.jobs.find(job=>job.state==='running'||job.state==='queued')&&<div className="job-banner" role="status"><Sparkles size={17}/> Content generation is in progress. Drafts appear here when ready.</div>}
+          {generationNote(displayed)&&<div className="job-banner" role="status"><Sparkles size={17}/> {generationNote(displayed)}</div>}
           {displayed.jobs[0]?.state==='failed'&&<div className="warning">{displayed.jobs[0].error}</div>}
           {current==='overview'&&<Overview snap={displayed} go={go} open={setPost} plan={()=>setShowPlan(true)} refresh={refresh}/>}
           {current==='calendar'&&<Calendar snap={displayed} open={setPost} plan={()=>setShowPlan(true)} refresh={refresh} toast={setToast}/>}
