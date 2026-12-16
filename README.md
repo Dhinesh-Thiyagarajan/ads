@@ -40,11 +40,12 @@ Nothing goes out without a person's say: a post publishes only after someone app
 | **Publishing** | Scheduled publishing to Facebook Pages, Instagram professional accounts, LinkedIn and Google Business Profile, including multi-image posts, with retries. Unclear platform responses are held for a person to check instead of being re-sent. |
 | **Comments & messages** | Pulls comments, and direct messages once Meta approves messaging, from Facebook and Instagram and sorts them into praise, doubts, registration, pricing and fees, complaints, spam and other. Praise and simple questions are answered automatically, registration, pricing and complaints are drafted for you to approve, and spam is hidden. |
 | **Ads** | Promotes approved posts on Meta (Facebook and Instagram) and Google Ads. The AI writes the ad copy; the owner approves it; spending stays inside a monthly cap and a maximum daily budget. |
+| **Past posts** | Import the last 3, 6 or 12 months of posts and their likes, comments and shares from Facebook, Instagram and LinkedIn pages, so learning starts from real results instead of from zero. The AI sorts each post into a post type; videos and Reels are skipped. |
 | **Analytics** | Likes, shares and comments for every published post, and a monthly PDF report (posts, reach, engagement, top posts, inbox, ads, approvals and what the AI learned). |
 | **Insights and learning** | Ranks posts against the typical post on each platform, works out what makes the best ones work, and feeds that guidance back into new drafts. Refines after every 10 posts that are at least 3 days old. About one new post in five tries something different, and a post type is only used less, never dropped. Every change to the guidance can be undone. |
 | **Managed service** | One app run by you: an admin console lists every client company, their plan (Basic or Max), what needs attention, and one-time sign-in links. Clients get only their own workspace, shaped by their plan. |
 | **Teams and businesses** | Each business has owners and editors, invited with one-time links. Only owners approve ad spending; only admins change AI models and schedules. |
-| **Security** | Optional two-step sign-in (authenticator app codes), security headers, request ids in JSON logs, encrypted tokens with key rotation, and upload checks on every image. |
+| **Security** | Optional two-step sign-in (authenticator app codes), security headers, request ids in JSON logs, encrypted tokens with key rotation, upload checks on every image, and database row-level security so a request for one client can't read another client's rows even if a query forgets its filter. |
 | **Sandbox** | Simulated ad accounts and test comments, for trying the whole workflow without real accounts or spending money. |
 
 ## Safety rules built in
@@ -205,9 +206,14 @@ All settings live in `.env`; [.env.example](.env.example) lists every option wit
 | `META_WEBHOOK_VERIFY_TOKEN` | Meta webhooks at `/api/webhooks/meta`, so new comments and messages sync at once. Needs a public HTTPS address. |
 | `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID`, `WHATSAPP_TEMPLATE`, `WHATSAPP_TEMPLATE_LANGUAGE` | WhatsApp Cloud API for review links and alerts. Without them, messages wait in a test outbox in the admin console. |
 | `TOKEN_ENCRYPTION_OLD_KEYS` | Old keys during key rotation (see below). |
+| `LEGAL_NAME`, `LEGAL_ADDRESS`, `LEGAL_UPDATED` | Company details on the `/privacy` and `/terms` pages. The wording is in `backend/legal/` and should be reviewed before going live. |
 | `SANDBOX_MODE` | `true` enables simulated ad accounts and test comments. Turn it off in production. |
 
 Restart the API and workers after changing `.env`.
+
+**Backups.** `python scripts/backup.py` writes a compressed database dump to `.local/backups` and keeps the newest 14. Add `--docker <container>` when Postgres runs in Docker, `--media` to also zip posters and photos, and `--out` to write somewhere else. Run it daily (cron or Task Scheduler) and keep a copy off the server. Restore with `gunzip -c postroom-….sql.gz | psql "$DATABASE_URL"`.
+
+**Monitoring.** Point an uptime monitor at `/api/status`. It returns 200 when everything is fine and 503 with the problem (a worker stopped for over 5 minutes, migrations not applied, posts overdue for publishing, or the database down).
 
 **Rotating the token key.** Generate a new key, put it in `TOKEN_ENCRYPTION_KEY`, move the old one to `TOKEN_ENCRYPTION_OLD_KEYS`, restart, and run `python -m backend.admin --rotate-keys`. It re-encrypts every stored token and two-step secret; then remove the old key.
 
@@ -253,7 +259,7 @@ Admins and clients sign in on the same page but get different apps.
 ## Tests
 
 ```sh
-# Backend: 68 tests, run in a temporary PostgreSQL schema and never touching your data
+# Backend: 74 tests, run in a temporary PostgreSQL schema and never touching your data
 python -m unittest backend.tests.test_platform backend.tests.test_growth backend.tests.test_models backend.tests.test_admin backend.tests.test_features
 
 # Frontend type-check and production build
@@ -281,6 +287,7 @@ backend/
   admin_api.py       API: the admin console (clients, plans, sign-in links)
   admin.py           Command line: create the first admin, rotate encryption keys
   content_api.py     API: post list, bulk actions, rescheduling, review links, media library, reports, webhooks
+  legal/             Privacy policy and terms templates (served at /privacy and /terms)
   quality.py         Checks drafts for facts, contacts and claims not in the profile
   whatsapp.py        WhatsApp review links, alerts and the outbox
   report.py          Monthly PDF report
@@ -299,20 +306,20 @@ backend/
   sql/               Database migrations
   tests/             Backend tests
 frontend/
-  src/               React app (app.tsx, admin.tsx, manage.tsx, growth.tsx, library.tsx, review.tsx, security.tsx, data.ts, styles.css)
+  src/               React app (app.tsx, admin.tsx, manage.tsx, growth.tsx, library.tsx, review.tsx, security.tsx, data.ts; styles.css imports styles/*.css)
   posters/           Chrome-based poster renderer and PDF printer
   tests/             Playwright browser tests
 deployment/          Database and ComfyUI setup helpers
-scripts/             Load test
+scripts/             Load test and backups
 .github/workflows/   CI
 docs/                Model, social and ads setup guides
 ```
 
 ## Project status
 
-**Working and tested:** separate admin and client sides with Basic and Max plans, feature switches and invite links, account and business setup, content planning and generation, posters and carousels at per-platform sizes, the brand kit and photo library, the approval queue and editor with bulk actions, reject reasons and rewrite instructions, draft checks, the calendar with drag and drop, the WhatsApp review page (with the sandbox outbox), the monthly PDF report, two-step sign-in, comment sorting and replies, ad campaigns with caps and approval, analytics, insights and learning. All of these run end to end in sandbox mode with local open models, and were checked in Chrome with a demo tuition academy on a 4 GB laptop GPU (posts and posters, test comments, a sandbox Meta ad from draft to live).
+**Working and tested:** separate admin and client sides with Basic and Max plans, feature switches and invite links, account and business setup, content planning and generation, posters and carousels at per-platform sizes, the brand kit and photo library, the approval queue and editor with bulk actions, reject reasons and rewrite instructions, draft checks, the calendar with drag and drop, the WhatsApp review page (with the sandbox outbox), the monthly PDF report, two-step sign-in, row-level security, the status check, backups, the privacy and terms pages, comment sorting and replies, ad campaigns with caps and approval, analytics, insights and learning. All of these run end to end in sandbox mode with local open models, and were checked in Chrome with a demo tuition academy on a 4 GB laptop GPU (posts and posters, test comments, a sandbox Meta ad from draft to live).
 
-**Built but not yet tried against the live platforms:** publishing to Facebook, Instagram, LinkedIn and Google Business Profile (including multi-image posts), account sign-in (OAuth), pulling real comments, DMs and metrics, Meta webhooks, sending through the WhatsApp Cloud API, and real Meta and Google ad campaigns. They pass tests against simulated platform responses, but expect some fixes on the first real run.
+**Built but not yet tried against the live platforms:** publishing to Facebook, Instagram, LinkedIn and Google Business Profile (including multi-image posts), account sign-in (OAuth), pulling real comments, DMs and metrics, Meta webhooks, sending through the WhatsApp Cloud API, importing past posts, Meta's deauthorize and data-deletion callbacks, and real Meta and Google ad campaigns. They pass tests against simulated platform responses, but expect some fixes on the first real run.
 
 **Planned:** hosting on a cloud GPU (text and image models on a server that runs for a set window each day), importing a company's past posts and results, and per-company fine-tuning.
 

@@ -1,6 +1,6 @@
 import {ArrowLeft, ArrowRight, Check, ChevronRight, CircleAlert, Download, ExternalLink, ImagePlus, Images, Layers, Mail, MessageCircle, Phone, RefreshCw, ShieldCheck, Trash2, Upload, WandSparkles} from 'lucide-react';
 import {useEffect,useState,type FormEvent,type ReactNode} from 'react';
-import {allPlatforms,api,blankProfile,creativeDirections,dateInput,errorMessage,maxImages,media,platformName,posterSize,root,timeLabel,zonedISO,type AISettings,type Business,type CreativeDirection,type Post,type Profile,type Snapshot,type User,canManage,packName,packSections,sectionName,type Section,type Support} from './data';
+import {allPlatforms,api,blankProfile,creativeDirections,dateInput,errorMessage,maxImages,media,platformName,posterSize,root,timeLabel,zonedISO,type AISettings,type Account,type Business,type CreativeDirection,type Post,type Profile,type Snapshot,type User,canManage,packName,packSections,sectionName,type Section,type Support} from './data';
 import {CopyLink} from './common';
 import {APP_NAME,Checks,Empty,PageTitle,PlatformLabel,StatusPill} from './common';
 import {RejectReason} from './overview';
@@ -224,10 +224,12 @@ export function Accounts({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>
         <span className="pill neutral">{accounts.length?accounts.length+' connected':snap.providers[platform]?'Ready to connect':'Setup required'}</span></div>
         <p>{{linkedin:'Personal profiles and authorized organization pages.',instagram:'Professional accounts linked to a Facebook Page.',
           facebook:'Facebook Pages you have permission to manage.',google_business:'Business Profile locations on Google Search and Maps.'}[platform]}</p>
-        {accounts.map(a=><div className="account-row" key={a.id}><div><strong>{a.label}</strong><small>{a.status==='expired'?'Reauthorization required':a.is_default?'Default account':'Connected'}</small></div>
+        {accounts.map(a=><div key={a.id}><div className="account-row"><div><strong>{a.label}</strong><small>{a.status==='expired'?'Reauthorization required':a.is_default?'Default account':'Connected'}</small></div>
           {manager&&<div className="actions">{!a.is_default&&a.status==='connected'&&<button className="button small" disabled={busy}
             onClick={()=>void run(()=>api(path+'/accounts/'+a.id+'/default','POST'),'Default account updated.')}>Make default</button>}
-            <button className="danger-link" disabled={busy} onClick={()=>void run(()=>api(path+'/accounts/'+a.id+'/disconnect','POST'),'Account disconnected.')}>Disconnect</button></div>}</div>)}
+            <button className="danger-link" disabled={busy} onClick={()=>void run(()=>api(path+'/accounts/'+a.id+'/disconnect','POST'),'Account disconnected.')}>Disconnect</button></div>}</div>
+          {manager&&a.status==='connected'&&importable(a)&&<ImportHistory account={a} busy={busy}
+            start={months=>void run(()=>api(path+'/accounts/'+a.id+'/import','POST',{months}),'Import started. You\'ll get a notification when it finishes.')}/>}</div>)}
         {manager&&<button className="button" disabled={busy||!snap.providers[platform]} onClick={()=>void run(async()=>{
           const {url}=await api<{url:string}>(path+'/oauth/'+platform,'POST');location.assign(url);
         },'Opening account authorization…')}><ExternalLink size={16}/> {accounts.length?'Connect or reauthorize':'Connect '+platformName[platform]}</button>}
@@ -235,6 +237,24 @@ export function Accounts({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>
         {(platform==='instagram'||platform==='google_business')&&!snap.public_media_configured&&<small className="warning"><CircleAlert size={15}/> Publishing requires a public HTTPS image endpoint.</small>}
       </article>;
     })}</div></>;
+}
+
+const importable=(a:Account)=>a.platform==='facebook'||a.platform==='instagram'||(a.platform==='linkedin'&&a.external_id.startsWith('urn:li:organization:'));
+
+// Bring in posts published before the workspace existed, so learning starts from real results.
+function ImportHistory({account,busy,start}:{account:Account;busy:boolean;start:(months:number)=>void}) {
+  const [months,setMonths]=useState(6);
+  const running=!!account.import_requested_at&&(!account.imported_at||account.imported_at<account.import_requested_at);
+  const done=account.import_result;
+  return <div className="import-row">
+    {running?<small className="muted"><RefreshCw size={14} className="spin"/> Importing past posts… this can take a few minutes.</small>
+    :<>{account.imported_at&&<small className={done.error?'warning':'muted'}>{done.error?'Last import failed: '+done.error
+        :`Imported ${done.imported??0} past posts on ${new Date(account.imported_at).toLocaleDateString(undefined,{day:'numeric',month:'short'})}`
+         +(done.videos?` (${done.videos} videos skipped)`:'')+'.'}</small>}
+      <div className="import-controls"><select value={months} disabled={busy} onChange={e=>setMonths(+e.target.value)} aria-label="How far back">
+        {[3,6,12].map(m=><option key={m} value={m}>Last {m} months</option>)}</select>
+        <button className="button small" disabled={busy} onClick={()=>start(months)}><Download size={14}/> {account.imported_at?'Import again':'Import past posts'}</button></div></>}
+  </div>;
 }
 
 // Standard Comfy-Org file names for each open image model family; owners can override them.

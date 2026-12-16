@@ -8,13 +8,15 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from datetime import timedelta
+from html import escape
+from string import Template
 from typing import Literal
 from urllib.parse import urlencode
 
 import httpx
 from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 
@@ -107,6 +109,37 @@ def health():
     with core.db() as conn:
         migration = conn.execute("SELECT max(version) AS latest FROM migrations").fetchone()
     return {"status":"ok","database":"postgresql","migration":migration["latest"],"registration":core.self_serve()}
+
+
+@app.get("/api/status")
+def status():
+    """For uptime monitors: 200 when everything runs, 503 with the problems otherwise."""
+    try:
+        problems = core.health_problems()
+    except Exception:
+        problems = ["database unavailable"]
+    return JSONResponse({"status":"degraded" if problems else "ok","problems":problems},status_code=503 if problems else 200)
+
+
+LEGAL_STYLE = ("body{font:16px/1.6 system-ui,sans-serif;color:#1d2b26;background:#fdf8ee;max-width:720px;margin:0 auto;padding:32px 20px 64px}"
+               "h1{font-size:30px;margin:0 0 4px}h2{font-size:19px;margin-top:28px}.muted{color:#66716c}a{color:#17614a}"
+               "nav{margin-bottom:28px;font-weight:600}")
+
+
+@app.get("/privacy",response_class=HTMLResponse)
+@app.get("/terms",response_class=HTMLResponse)
+def legal(request: Request):
+    """The privacy policy and terms; company details come from the environment."""
+    name = request.url.path.strip("/")
+    page = Template((core.ROOT / "backend/legal" / f"{name}.html").read_text(encoding="utf-8"))
+    values = {"app":"TwoByte Ads","company":os.getenv("LEGAL_NAME") or "[company name]",
+              "address":os.getenv("LEGAL_ADDRESS") or "[registered address]",
+              "email":os.getenv("SUPPORT_EMAIL") or "[contact email]",
+              "updated":os.getenv("LEGAL_UPDATED") or "[date]"}
+    body = re.sub(r"<!--.*?-->","",page.safe_substitute({key:escape(value) for key,value in values.items()}),flags=re.S)
+    title = "Privacy policy" if name == "privacy" else "Terms of service"
+    return HTMLResponse(f"<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+                        f"<title>{title} · TwoByte Ads</title><style>{LEGAL_STYLE}</style><body><nav><a href='/'>TwoByte Ads</a></nav>{body}")
 
 
 LOOPBACK = {"127.0.0.1","::1","localhost"}
@@ -310,7 +343,7 @@ def create_business(body: Profile,request: Request,
 
 def safe_accounts(conn,bid):
     return conn.execute(
-        """SELECT id,platform,label,external_id,is_default,expires_at,scopes,
+        """SELECT id,platform,label,external_id,is_default,expires_at,scopes,import_requested_at,imported_at,import_result,
            CASE WHEN expires_at<=now() AND refresh_token IS NULL AND status='connected' THEN 'expired' ELSE status END AS status
            FROM accounts WHERE business_id=%s AND status<>'disconnected' ORDER BY platform,label""",(bid,)
     ).fetchall()
@@ -334,7 +367,7 @@ def business(bid: int,request: Request):
         posts = conn.execute(
             """SELECT * FROM posts WHERE business_id=%s AND deleted_at IS NULL
                AND (status NOT IN ('published','rejected') OR COALESCE(published_at,created_at) > now()-interval '60 days')
-               ORDER BY id DESC LIMIT 300""",(bid,)
+               ORDER BY status IN ('published','rejected'),COALESCE(published_at,scheduled_at,created_at) DESC LIMIT 300""",(bid,)
         ).fetchall()
         notices = conn.execute(
             "SELECT * FROM notifications WHERE business_id=%s ORDER BY id DESC LIMIT 30",(bid,)
@@ -707,12 +740,14 @@ def save_choice(bid: int,choice: int,body: Choice,request: Request):
         access = cipher.encrypt(item["token"].encode()).decode()
         refresh = cipher.encrypt(item["refresh_token"].encode()).decode() if item["refresh_token"] else None
         account = conn.execute(
-            """INSERT INTO accounts(business_id,platform,external_id,label,token,refresh_token,expires_at,scopes,is_default)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            """INSERT INTO accounts(business_id,platform,external_id,label,token,refresh_token,expires_at,scopes,is_default,meta_user_id)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                ON CONFLICT (business_id,platform,external_id) DO UPDATE SET label=excluded.label,token=excluded.token,
                  refresh_token=excluded.refresh_token,expires_at=excluded.expires_at,scopes=excluded.scopes,
-                 is_default=(accounts.is_default OR excluded.is_default),status='connected' RETURNING id""",
-            (bid,provider,item["external_id"],item["label"],access,refresh,item["expires_at"],item["scopes"],is_default)
+                 is_default=(accounts.is_default OR excluded.is_default),status='connected',
+                 meta_user_id=excluded.meta_user_id RETURNING id""",
+            (bid,provider,item["external_id"],item["label"],access,refresh,item["expires_at"],item["scopes"],is_default,
+             item.get("owner_id",""))
         ).fetchone()
         conn.execute("DELETE FROM oauth_choices WHERE id=%s",(choice,))
         core.audit(conn,bid,"account.connected",actor["id"],account_id=account["id"],provider=provider)

@@ -445,12 +445,19 @@ def main():
         whatsapp.recover()
     worker = {"scheduler":schedule_due,"generation":generate_once,"growth":growth.tick,
               "publication":lambda: publish_once() | whatsapp.send_once()}[args.mode]
+    beat = 0.0
     while True:
         try:
             busy = worker()
         except Exception as exc:
             log.error("%s tick failed with %s",args.mode,type(exc).__name__)
             busy = False
+        if time.monotonic() - beat > 30:
+            try:
+                core.heartbeat(args.mode)
+                beat = time.monotonic()
+            except Exception as exc:
+                log.error("%s heartbeat failed with %s",args.mode,type(exc).__name__)
         time.sleep(.2 if busy else float(os.getenv("WORKER_POLL_SECONDS","3")))
 
 

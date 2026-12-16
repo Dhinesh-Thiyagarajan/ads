@@ -1,6 +1,7 @@
 """Approval links, bulk and calendar actions, carousels, DMs, Google Business, media library, reports
 and the engineering foundations (2FA, request ids, fair queue, cancel, webhooks, expiry warnings)."""
 
+import base64
 import hashlib
 import hmac
 import io
@@ -15,7 +16,7 @@ import httpx
 from PIL import Image
 
 from backend import core, creative as design, growth, media, quality, social, totp, whatsapp, workers
-from backend.ai import Carousel, CommentBatch, CommentResult, Copy, Idea, Slide, Strategy, Writer
+from backend.ai import Carousel, CommentBatch, CommentResult, Copy, Idea, PastPost, PastPosts, Slide, Strategy, Writer
 from backend.tests import test_growth
 from backend.tests import test_platform as base
 
@@ -388,6 +389,190 @@ class FeatureTests(unittest.TestCase):
     # ---------- reports ----------
 
     @unittest.skipUnless(shutil.which("node"), "Node is needed to print reports")
+    # ---------- importing past posts ----------
+
+    def test_past_posts_import_once_with_counts_and_types(self):
+        account = self.facebook_account()
+        self.published(account["id"], external="page-1_post-1")  # already published from the workspace
+        when = lambda days: (core.utcnow() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S+0000")
+        page = {"data": [
+            {"id": "page-1_post-1", "message": "Published here", "created_time": when(4)},
+            {"id": "page-1_post-2", "message": "Ananya scored 91 in maths.\n#Results #Maths", "created_time": when(20),
+             "full_picture": "https://scontent.xx.fbcdn.net/v/photo.jpg", "permalink_url": "https://facebook.com/p/2",
+             "reactions": {"summary": {"total_count": 40}}, "comments": {"summary": {"total_count": 6}}, "shares": {"count": 3}},
+            {"id": "page-1_post-3", "message": "Classroom tour", "created_time": when(25),
+             "attachments": {"data": [{"media_type": "video"}]}},
+            {"id": "page-1_post-4", "message": "", "created_time": when(30), "full_picture": "https://evil.example/x.jpg"},
+            {"id": "page-1_post-5", "message": "Too old", "created_time": when(400)}],
+            "paging": {"cursors": {"after": "c1"}, "next": "https://graph.facebook.com/next"}}
+        requests = []
+
+        def graph(method, url, **kwargs):
+            requests.append(url)
+            return httpx.Response(200, json=page)
+        self.assertEqual(self.client.post(self.path + f"/accounts/{account['id']}/import", json={"months": 6}).status_code, 200)
+        self.assertEqual(self.client.post(self.path + f"/accounts/{account['id']}/import", json={"months": 6}).status_code, 409)
+        labels = PastPosts(results=[PastPost(index=0, category="Testimonials", topic="Student maths result")])
+        with patch.object(social, "call", side_effect=graph), \
+             patch.object(Writer, "classify_posts", return_value=labels) as classify, \
+             patch.object(social, "fetch_image", wraps=social.fetch_image) as fetch, \
+             patch.object(social.httpx.Client, "stream") as stream:
+            stream.return_value.__enter__.return_value = httpx.Response(200, content=jpeg())
+            self.assertTrue(growth.import_due(self.bid))
+        self.assertEqual(len(requests), 1)  # the page reached posts older than the cutoff, so no more pages
+        self.assertEqual(len(classify.call_args.args[1]), 1)  # only posts with text go to the AI
+        self.assertEqual(stream.call_count, 1)  # the non-platform image URL was never fetched
+        self.assertEqual(fetch.call_count, 2)
+        with core.db() as conn:
+            rows = conn.execute("""SELECT p.*,m.values FROM posts p LEFT JOIN metrics m ON m.post_id=p.id
+                                   WHERE p.business_id=%s AND p.origin='imported' ORDER BY p.published_at DESC""",
+                                (self.bid,)).fetchall()
+            result = conn.execute("SELECT import_result FROM accounts WHERE id=%s", (account["id"],)).fetchone()["import_result"]
+            notice = conn.execute("SELECT message FROM notifications WHERE business_id=%s AND kind='import'", (self.bid,)).fetchone()
+        self.assertEqual([row["external_id"] for row in rows], ["page-1_post-2", "page-1_post-4"])
+        first, second = rows
+        self.assertEqual((first["category"], first["topic"], first["status"]), ("Testimonials", "Student maths result", "published"))
+        self.assertEqual(first["caption"], "Ananya scored 91 in maths.")
+        self.assertEqual(first["hashtags"], ["#Results", "#Maths"])
+        self.assertEqual(first["values"], {"reactions": 40, "comments": 6, "shares": 3})
+        self.assertEqual(len(first["media_ids"]), 1)
+        self.assertEqual((second["category"], second["topic"], second["media_ids"]), ("Showcase", "Photo post", []))
+        self.assertEqual(result, {"imported": 2, "existing": 1, "videos": 1, "error": ""})
+        self.assertIn("Imported 2 past posts", notice["message"])
+        with core.db() as conn:
+            self.assertIn(first["id"], [item["id"] for item in growth.performance(conn, self.bid, mature_only=True)])
+        # Imported photos stay out of the media library.
+        self.assertEqual(self.client.get(self.path + "/media?kind=library").json()["media"], [])
+        accounts = self.client.get(self.path).json()["accounts"]
+        self.assertEqual(accounts[0]["import_result"]["imported"], 2)
+
+        # A second import adds nothing new.
+        self.client.post(self.path + f"/accounts/{account['id']}/import", json={"months": 6}).raise_for_status()
+        with patch.object(social, "call", side_effect=graph), patch.object(Writer, "classify_posts") as classify, \
+             patch.object(social, "fetch_image", return_value=None):
+            growth.import_due(self.bid)
+        classify.assert_not_called()
+        with core.db() as conn:
+            result = conn.execute("SELECT import_result FROM accounts WHERE id=%s", (account["id"],)).fetchone()["import_result"]
+        self.assertEqual(result, {"imported": 0, "existing": 3, "videos": 1, "error": ""})
+
+    def test_import_reads_instagram_and_refuses_personal_linkedin(self):
+        item = social.meta_history_item("instagram", {
+            "id": "17890", "caption": "Weekend batch", "media_type": "CAROUSEL_ALBUM", "timestamp": "2026-11-02T09:30:00+0000",
+            "media_url": "https://scontent.cdninstagram.com/a.jpg", "like_count": 12, "comments_count": 2})
+        self.assertEqual((item["kind"], item["values"]), ("carousel", {"likes": 12, "comments": 2}))
+        reel = social.meta_history_item("instagram", {"id": "1", "media_type": "VIDEO", "media_product_type": "REELS",
+                                                      "timestamp": "2026-11-02T09:30:00+0000"})
+        self.assertEqual(reel["kind"], "video")
+        self.assertIsNone(social.fetch_image("http://scontent.cdninstagram.com/a.jpg"))
+        personal = self.account()
+        response = self.client.post(self.path + f"/accounts/{personal}/import", json={"months": 3})
+        self.assertEqual(response.status_code, 422)
+
+        def expired(method, url, **kwargs):
+            raise social.SocialError("Platform request returned HTTP 401 (code 190). Reauthorize the account.", expired=True)
+        account = self.facebook_account()
+        self.client.post(self.path + f"/accounts/{account['id']}/import", json={"months": 3}).raise_for_status()
+        with patch.object(social, "call", side_effect=expired):
+            growth.import_due(self.bid)
+        with core.db() as conn:
+            row = conn.execute("SELECT status,import_result FROM accounts WHERE id=%s", (account["id"],)).fetchone()
+        self.assertEqual(row["status"], "expired")
+        self.assertIn("Reauthorize", row["import_result"]["error"])
+
+    # ---------- going live ----------
+
+    def test_meta_data_deletion_disconnects_the_users_accounts(self):
+        account = self.facebook_account()
+        other = self.account()
+        with core.db() as conn:
+            conn.execute("UPDATE accounts SET meta_user_id='fb-9' WHERE id=%s", (account["id"],))
+        encode = lambda raw: base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+        def signed(user, secret="app-secret"):
+            payload = encode(json.dumps({"algorithm": "HMAC-SHA256", "user_id": user, "issued_at": 1}).encode())
+            return encode(hmac.new(secret.encode(), payload.encode(), hashlib.sha256).digest()) + "." + payload
+        form = {"content-type": "application/x-www-form-urlencoded"}
+        with patch.dict(os.environ, {"META_APP_SECRET": "app-secret"}):
+            forged = self.client.post("/api/webhooks/meta/data-deletion", content="signed_request=" + signed("fb-9", "wrong"), headers=form)
+            self.assertEqual(forged.status_code, 403)
+            response = self.client.post("/api/webhooks/meta/data-deletion", content="signed_request=" + signed("fb-9"), headers=form)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.client.post("/api/webhooks/meta/deauthorize", content="signed_request=" + signed("someone-else"),
+                             headers=form).raise_for_status()
+        result = response.json()
+        self.assertTrue(result["url"].endswith("/api/webhooks/meta/deletion/" + result["confirmation_code"]))
+        page = self.client.get("/api/webhooks/meta/deletion/" + result["confirmation_code"])
+        self.assertIn("1 Facebook Page or Instagram account connection ", page.text)
+        self.assertEqual(self.client.get("/api/webhooks/meta/deletion/nope").status_code, 404)
+        with core.db() as conn:
+            rows = {row["id"]: row for row in conn.execute("SELECT id,status,token FROM accounts WHERE business_id=%s",
+                                                            (self.bid,)).fetchall()}
+            notice = conn.execute("SELECT message FROM notifications WHERE business_id=%s AND kind='account_expired'",
+                                  (self.bid,)).fetchone()
+        self.assertEqual((rows[account["id"]]["status"], rows[account["id"]]["token"]), ("disconnected", None))
+        self.assertEqual(rows[other]["status"], "connected")
+        self.assertIn("removed the app", notice["message"])
+
+    def test_meta_connection_records_the_facebook_user(self):
+        def graph(method, url, **kwargs):
+            if url.endswith("/me/permissions"):
+                return httpx.Response(200, json={"data": [{"permission": p, "status": "granted"} for p in social.scopes("facebook")]})
+            if url.endswith("/me"):
+                return httpx.Response(200, json={"id": "fb-42"})
+            if url.endswith("/me/accounts"):
+                return httpx.Response(200, json={"data": [{"id": "page-7", "name": "Academy", "access_token": "pt"}]})
+            return httpx.Response(200, json={"access_token": "user-token"})
+        with patch.dict(os.environ, {"META_APP_ID": "id", "META_APP_SECRET": "secret"}), \
+             patch.object(social, "call", side_effect=graph):
+            choices = social.exchange("facebook", "code")
+        self.assertEqual((choices[0].external_id, choices[0].owner_id), ("page-7", "fb-42"))
+
+    def test_status_check_and_legal_pages(self):
+        with core.db() as conn:
+            conn.execute("DELETE FROM worker_heartbeats")
+        response = self.client.get("/api/status")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("generation worker not running", response.json()["problems"])
+        for name in core.WORKERS:
+            core.heartbeat(name)
+        self.assertEqual(self.client.get("/api/status").json(), {"status": "ok", "problems": []})
+        with core.db() as conn:
+            conn.execute("UPDATE worker_heartbeats SET beat_at=now()-interval '10 minutes' WHERE name='publication'")
+        self.assertEqual(self.client.get("/api/status").json()["problems"], ["publication worker not running"])
+        with patch.dict(os.environ, {"LEGAL_NAME": "Two Byte <Labs>", "SUPPORT_EMAIL": "hello@example.test"}):
+            privacy = self.client.get("/privacy")
+            terms = self.client.get("/terms")
+        self.assertEqual(privacy.status_code, 200)
+        self.assertIn("Two Byte &lt;Labs&gt;", privacy.text)
+        self.assertIn("mailto:hello@example.test", privacy.text)
+        self.assertNotIn("$", privacy.text)
+        self.assertNotIn("DRAFT", privacy.text)
+        self.assertIn("Terms of service", terms.text)
+
+    def test_row_security_hides_other_clients_rows(self):
+        import psycopg
+        self.waiting(1)
+        with core.db() as conn:
+            other = conn.execute("INSERT INTO businesses(name,timezone) VALUES ('Other academy','Asia/Kolkata') RETURNING id").fetchone()["id"]
+            conn.execute("""INSERT INTO posts(business_id,platform,topic,category,caption)
+                            VALUES (%s,'facebook','Their secret plan','Educational','Not yours')""", (other,))
+        with core.db() as conn:
+            core.scope(conn, self.bid)
+            self.assertEqual(conn.execute("SELECT current_user AS who").fetchone()["who"], "postroom_tenant")
+            # A query that forgot its business filter still only sees this client's rows.
+            owners = {row["business_id"] for row in conn.execute("SELECT business_id FROM posts").fetchall()}
+            self.assertEqual(owners, {self.bid})
+            self.assertEqual(conn.execute("UPDATE posts SET topic='x' WHERE business_id=%s", (other,)).rowcount, 0)
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege), core.db() as conn:
+            core.scope(conn, self.bid)
+            conn.execute("""INSERT INTO posts(business_id,platform,topic,category,caption)
+                            VALUES (%s,'facebook','Planted','Educational','x')""", (other,))
+        # Requests through the API are scoped the same way.
+        with patch.object(core, "scope", wraps=core.scope) as scoped:
+            self.client.get(self.path).raise_for_status()
+        scoped.assert_called_with(unittest.mock.ANY, self.bid)
+
     def test_monthly_report_is_a_pdf(self):
         account = self.facebook_account()
         self.published(account["id"], likes=7, days_ago=1)

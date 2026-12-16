@@ -1,0 +1,41 @@
+/* Comments, ads and insights */
+.pill.draft-neutral{background:var(--hover);color:var(--muted)}
+.pill.sentiment-positive{background:var(--mint);color:var(--accent-hover)}
+.pill.sentiment-negative{background:var(--danger-surface);color:var(--danger)}
+.pill.sentiment-neutral{background:var(--hover);color:var(--muted)}
+.tab-count{margin-left:6px;background:var(--amber-surface);color:var(--amber-ink);border-radius:9px;padding:1px 6px;font-size:.68rem}
+.small-note{font-size:.8rem;margin:-6px 0 14px}
+.warning-text{color:var(--amber-ink)}
+.comment-list,.campaign-list{display:grid;gap:12px}
+.comment-card,.campaign-card{display:grid;gap:10px}
+.comment-meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.comment-meta small,.block{display:block;color:var(--muted)}
+.comment-text{font-size:.95rem;white-space:pre-wrap}
+.comment-tags{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.comment-tags select{max-width:180px;padding:4px 8px;font-size:.8rem}
+.reply-box{display:flex;gap:10px;border-left:3px solid var(--accent);background:var(--hover);border-radius:8px;padding:10px 12px}
+.reply-box small{color:var(--muted)}
+.plain-fieldset{border:0;padding:0;margin:0;min-width:0}
+.section-gap{margin-top:16px}
+.section-title{font-size:1.15rem;margin:22px 0 12px}
+details>summary{cursor:pointer}
+details[open]>summary{margin-bottom:12px}
+.ads-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-top:16px}
+.campaign-figures{display:flex;flex-wrap:wrap;gap:14px;font-size:.84rem;color:var(--muted)}
+.campaign-figures strong{color:var(--ink)}
+.budget-bar{height:8px;border-radius:5px;background:var(--hover);overflow:hidden}
+.budget-bar i{display:block;height:100%;background:var(--accent)}
+.campaign-edit{border-top:1px solid var(--line);padding-top:10px}
+.inline-pair{display:flex;gap:8px}
+.top-post{display:flex;gap:14px;align-items:flex-start;background:var(--mint)}
+.top-post small{text-transform:uppercase;letter-spacing:.06em;font-weight:700;color:var(--accent)}
+.top-post h2{margin:2px 0 4px}
+.table-wrap{overflow-x:auto}
+.rank-table{width:100%;border-collapse:collapse;font-size:.84rem}
+.rank-table th,.rank-table td{text-align:left;padding:10px 14px;border-top:1px solid var(--line)}
+.rank-table th{color:var(--muted);font-weight:650;font-size:.75rem}
+.rank-table td .platform-label{margin-right:6px}
+.insight-list{margin:0;padding-left:18px;display:grid;gap:8px}
+.insight-list small{display:block;color:var(--muted)}
+.version-tag{font-weight:700;color:var(--muted);min-width:34px}
+

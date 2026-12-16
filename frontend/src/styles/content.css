@@ -1,0 +1,58 @@
+/* AI settings: save bar stays in view and shows unsaved changes */
+.save-bar{position:sticky;bottom:0;z-index:5;width:100%;display:flex;flex-wrap:wrap;align-items:center;gap:12px;justify-content:space-between;
+  padding:14px 18px;border:1px solid var(--line);border-radius:14px;background:var(--paper,#fffdf8);box-shadow:0 -6px 18px rgba(20,40,30,.06)}
+.save-bar.dirty{border-color:#d9a441;background:#fff8e6}
+.save-bar .save-state{font-weight:600}
+.save-bar .error,.save-bar .success{margin:0;flex:1 1 220px}
+
+/* ---------- Carousels, quality checks and bulk approval ---------- */
+.creative-wrap{position:relative;display:block}
+.slide-count{position:absolute;right:8px;top:8px;display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border-radius:999px;
+  background:rgba(23,32,51,.78);color:#fff;font-size:.72rem;font-weight:700}
+.check-badge{display:inline-flex;align-items:center;gap:5px;align-self:flex-start;padding:3px 9px;border-radius:999px;
+  background:var(--amber-surface);color:var(--amber-ink);font-size:.75rem;font-weight:650}
+.checks{list-style:none;margin:0;padding:10px 12px;border-radius:10px;background:var(--amber-surface);display:grid;gap:6px}
+.checks li{display:flex;gap:7px;align-items:flex-start;font-size:.85rem;color:var(--amber-ink)}
+.checks li svg{flex:none;margin-top:2px}
+.checks li.info{color:var(--muted)}
+.reject-box,.rewrite-box{display:grid;gap:8px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--paper)}
+.rewrite-box label{display:grid;gap:6px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{border:1px solid var(--line);background:var(--paper);color:inherit;border-radius:999px;padding:4px 10px;font-size:.8rem;cursor:pointer}
+.chip.selected{border-color:var(--accent);background:var(--mint);color:var(--accent-hover);font-weight:650}
+.bulk-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 14px;padding:10px 14px;
+  border:1px solid var(--line);border-radius:12px;background:var(--paper)}
+.review-card.selected{outline:2px solid var(--accent);outline-offset:-2px}
+.center-row{display:flex;justify-content:center;margin:18px 0}
+.hero-button.ghost{background:transparent;border:1px solid currentColor}
+
+/* ---------- Calendar drag and drop ---------- */
+.event.movable{cursor:grab}
+.event.movable:active{cursor:grabbing}
+.day.drop-target{background:var(--mint);outline:2px dashed var(--accent);outline-offset:-3px}
+
+/* ---------- Photo library and brand kit ---------- */
+.photo-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+.photo-grid.small{grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:8px}
+.photo{position:relative;margin:0;padding:0;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--paper)}
+.photo img{display:block;width:100%;aspect-ratio:1;object-fit:cover}
+button.photo{cursor:pointer}
+.photo.chosen{outline:3px solid var(--accent);outline-offset:-3px}
+.photo b{position:absolute;left:6px;top:6px;width:22px;height:22px;display:grid;place-items:center;border-radius:50%;background:var(--accent);color:#fff;font-size:.75rem}
+.photo figcaption{display:grid;grid-template-columns:1fr auto;gap:2px 6px;align-items:center;padding:6px 8px}
+.photo figcaption input{grid-column:1;border:0;background:transparent;padding:2px 0;font:inherit;font-size:.82rem;min-width:0}
+.photo figcaption small{grid-column:1;color:var(--muted);font-size:.72rem}
+.photo figcaption .icon-button{grid-column:2;grid-row:1/3}
+.library-picker{display:grid;gap:10px;margin-top:6px}
+.font-sample{display:block;margin-top:6px;font-size:1.05rem;font-weight:750;letter-spacing:-.02em}
+.setup-key{font-size:1rem;letter-spacing:.08em;padding:2px 6px;border-radius:6px;background:var(--cream)}
+
+
+/* ---------- Google Business icon, importing past posts ---------- */
+.platform-icon.google_business{background:#e6f4ea;color:#1e7a3c}
+.import-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:2px 0 12px}
+.import-controls{display:flex;gap:8px;align-items:center;margin-left:auto}
+.import-controls select{width:auto;padding:6px 10px;font-size:13px}
+.spin{animation:spin 1.2s linear infinite;vertical-align:-2px}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}}

@@ -97,6 +97,34 @@ def migrate():
             print(f"Applied {path.name}")
 
 
+WORKERS = ("scheduler", "generation", "publication", "growth")
+
+
+def heartbeat(name):
+    with db() as conn:
+        conn.execute("""INSERT INTO worker_heartbeats(name) VALUES (%s)
+                        ON CONFLICT (name) DO UPDATE SET beat_at=now()""", (name,))
+
+
+def health_problems():
+    """What an uptime monitor should alert on: missing migrations, stopped workers, stuck publishing."""
+    problems = []
+    with db() as conn:
+        applied = {row["version"] for row in conn.execute("SELECT version FROM migrations").fetchall()}
+        if {path.name for path in (ROOT / "backend/sql").glob("*.sql")} - applied:
+            problems.append("database migrations are not applied")
+        beats = {row["name"]: row["age"] for row in conn.execute(
+            "SELECT name,extract(epoch FROM now()-beat_at) AS age FROM worker_heartbeats").fetchall()}
+        for name in WORKERS:
+            if name not in beats or beats[name] > 300:
+                problems.append(f"{name} worker not running")
+        stuck = conn.execute("""SELECT count(*) AS n FROM publication_jobs
+                                WHERE state='queued' AND run_at < now()-interval '15 minutes'""").fetchone()["n"]
+        if stuck:
+            problems.append("posts are overdue for publishing")
+    return problems
+
+
 def session_hash(request: Request):
     return digest(request.cookies.get(COOKIE, ""))
 
@@ -111,6 +139,22 @@ def user(conn, request):
     return result
 
 
+_ROW_SECURITY = []
+
+
+def scope(conn, business_id):
+    """Limit the rest of this transaction to one business's rows (see sql/008_row_security.sql).
+
+    A query that forgets its business filter then finds nothing instead of another client's data."""
+    if not _ROW_SECURITY:
+        _ROW_SECURITY.append(conn.execute(
+            """SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='postroom_tenant')
+                      AND pg_has_role(session_user,'postroom_tenant','MEMBER') AS ready""").fetchone()["ready"])
+    if _ROW_SECURITY[0]:
+        conn.execute("SELECT set_config('postroom.business_id',%s,true)", (str(business_id),))
+        conn.execute("SET LOCAL ROLE postroom_tenant")
+
+
 def tenant(conn, request, business_id, owner=False, admin=False, feature=None):
     """The business and the signed-in user, after checking membership, pack and status.
 
@@ -123,6 +167,7 @@ def tenant(conn, request, business_id, owner=False, admin=False, feature=None):
         ).fetchone()
         if not row:
             raise HTTPException(404, "Business not found.")
+        scope(conn, business_id)
         return row, actor
     row = conn.execute(
         """SELECT b.*,m.role FROM businesses b JOIN members m ON m.business_id=b.id
@@ -138,6 +183,7 @@ def tenant(conn, request, business_id, owner=False, admin=False, feature=None):
         raise HTTPException(403, "This action requires the business owner.")
     if feature and feature not in PACK_FEATURES[row["pack"]]:
         raise HTTPException(403, "This feature isn't included in your plan.")
+    scope(conn, business_id)
     return row, actor
 
 

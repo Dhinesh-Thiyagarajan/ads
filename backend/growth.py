@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from datetime import datetime, timedelta
 from decimal import Decimal
 from statistics import median
@@ -252,6 +253,114 @@ def send_replies(business_id):
                             WHERE id=%s""", (reply_id, comment["id"]))
             core.audit(conn, business_id, "comment.replied", comment_id=comment["id"], auto=comment["auto_replied"])
     return bool(rows)
+
+
+# ---------- importing past posts ----------
+
+IMPORT_BATCH = 10
+
+
+def split_hashtags(caption):
+    """Move a trailing block of hashtags out of the caption, as drafts keep them; inline tags stay in the text."""
+    lines = (caption or "").rstrip().split("\n")
+    while lines and lines[-1].strip() and all(word.startswith("#") for word in lines[-1].split()):
+        lines.pop()
+    tags = list(dict.fromkeys("#" + tag for tag in re.findall(r"#(\w{1,48})", caption or "")))[:30]
+    return "\n".join(lines).rstrip(), tags
+
+
+def import_due(business_id):
+    """Run any past-post import an owner or admin asked for."""
+    with core.db() as conn:
+        accounts = conn.execute(
+            """SELECT * FROM accounts WHERE business_id=%s AND status='connected' AND import_requested_at IS NOT NULL
+               AND (imported_at IS NULL OR imported_at < import_requested_at) ORDER BY id""", (business_id,)).fetchall()
+    for account in accounts:
+        import_history(business_id, account)
+    return bool(accounts)
+
+
+def finish_import(business_id, account, result):
+    with core.db() as conn:
+        conn.execute("UPDATE accounts SET imported_at=now(),import_result=%s WHERE id=%s",
+                     (Jsonb(result), account["id"]))
+        if result.get("error"):
+            message = f"Couldn't import past posts from {account['label']}: {result['error']}"
+        else:
+            message = (f"Imported {result['imported']} past post{'s' if result['imported'] != 1 else ''} from "
+                       f"{account['label']}" + (f" ({result['videos']} videos or Reels skipped)" if result["videos"] else "")
+                       + ". Learning now starts from your real results.")
+        core.notify(conn, business_id, "import", message)
+        core.audit(conn, business_id, "posts.imported", None, account_id=account["id"], **result)
+
+
+def import_history(business_id, account):
+    """Copy an account's recent posts and their counts into the workspace as published posts.
+
+    Imports are idempotent: posts already in the workspace (published here or imported before) are skipped,
+    so an import interrupted by the AI being unavailable simply continues on the next run."""
+    with core.db() as conn:
+        profile, ai_cfg, _ = brand(conn, business_id)
+    result = {"imported": 0, "existing": 0, "videos": 0, "error": ""}
+    since = core.utcnow() - timedelta(days=30 * account["import_months"])
+    try:
+        token, _ = social.refreshed(account)
+        items = social.history(account["platform"], account, token, since)
+    except social.SocialError as exc:
+        if exc.expired:
+            with core.db() as conn:
+                conn.execute("UPDATE accounts SET status='expired' WHERE id=%s AND status='connected'", (account["id"],))
+        finish_import(business_id, account, result | {"error": str(exc)})
+        return
+    with core.db() as conn:
+        known = {row["external_id"] for row in conn.execute(
+            "SELECT external_id FROM posts WHERE business_id=%s AND platform=%s AND external_id = ANY(%s)",
+            (business_id, account["platform"], [item["id"] for item in items])).fetchall()}
+    fresh = [item for item in items if item["id"] not in known]
+    result["existing"] = len(items) - len(fresh)
+    result["videos"] = sum(item["kind"] == "video" for item in fresh)
+    fresh = [item for item in fresh if item["kind"] != "video"]
+    writer = engine(ai_cfg)
+    for start in range(0, len(fresh), IMPORT_BATCH):
+        batch = fresh[start:start + IMPORT_BATCH]
+        texts = [{"index": n, "caption": clip(item["caption"], 600), "format": item["kind"]}
+                 for n, item in enumerate(batch) if item["caption"].strip()]
+        labels = {label.index: label for label in writer.classify_posts(profile, texts).results} if texts else {}
+        for n, item in enumerate(batch):
+            caption, hashtags = split_hashtags(item["caption"])
+            label = labels.get(n)
+            category = label.category if label else ("Showcase" if not caption else "Informational")
+            topic = label.topic if label else (clip(caption.split("\n")[0], 60) or "Photo post")
+            values = item["values"]
+            if account["platform"] == "linkedin":
+                try:
+                    values = social.insights("linkedin", item["id"], account, token)
+                except social.SocialError:
+                    values = {}
+            image = None
+            if item["image"]:
+                try:
+                    data = social.fetch_image(item["image"])
+                    image = media.decode_image(data) if data else None
+                except ValueError:
+                    image = None
+            with core.db() as conn:
+                if conn.execute("SELECT 1 FROM posts WHERE business_id=%s AND platform=%s AND external_id=%s",
+                                (business_id, account["platform"], item["id"])).fetchone():
+                    continue
+                media_ids = [media.write_media(conn, business_id, "creative", image, {"role": "imported"})["id"]] if image else []
+                post = conn.execute(
+                    """INSERT INTO posts(business_id,platform,topic,category,caption,hashtags,creative,media_ids,account_id,
+                                         status,external_id,published_at,origin)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'published',%s,to_timestamp(%s),'imported') RETURNING id""",
+                    (business_id, account["platform"], topic, category, caption, hashtags,
+                     Jsonb({"imported": True, "format": item["kind"], "link": item["link"]}), media_ids,
+                     account["id"], item["id"], item["time"])).fetchone()
+                if values:
+                    conn.execute("INSERT INTO metrics(business_id,post_id,values) VALUES (%s,%s,%s)",
+                                 (business_id, post["id"], Jsonb(values)))
+            result["imported"] += 1
+    finish_import(business_id, account, result)
 
 
 # ---------- metrics and learning ----------
@@ -626,6 +735,7 @@ def business_tick(state):
                 mark(conn, business_id, "messages_synced_at")
             busy |= bool(sync_messages(business_id))
         if ai_ready:
+            busy |= import_due(business_id)
             busy |= analyze_comments(business_id, cfg)
         busy |= send_replies(business_id)
         if due(state["metrics_synced_at"], timedelta(hours=6)):

@@ -1,23 +1,49 @@
 """Routes for bulk approval, the calendar, review links, the media library, brand kit, WhatsApp,
 monthly reports, job cancelling and Meta webhooks."""
 
+import base64
+import binascii
 import hashlib
 import hmac
+import html
 import json
 import os
 import re
 import secrets
 import time
+from urllib.parse import parse_qs
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from psycopg.types.json import Jsonb
 
 from . import core, media, report, whatsapp, workflow
-from .schemas import BrandKit, BulkDecision, MediaLabel, Reschedule, ReviewDecision, WhatsApp
+from .schemas import BrandKit, BulkDecision, ImportRequest, MediaLabel, Reschedule, ReviewDecision, WhatsApp
 
 router = APIRouter()
 PAGE = 50
+
+
+# ---------- importing past posts ----------
+
+@router.post("/api/businesses/{bid}/accounts/{aid}/import")
+def request_import(bid: int, aid: int, body: ImportRequest, request: Request):
+    """Queue an import of the account's past posts; the growth worker runs it and sends a notification."""
+    with core.db() as conn:
+        _, actor = core.tenant(conn, request, bid, owner=True)
+        row = conn.execute("""SELECT platform,external_id,import_requested_at,imported_at FROM accounts
+                              WHERE id=%s AND business_id=%s AND status='connected'""", (aid, bid)).fetchone()
+        if not row:
+            raise HTTPException(404, "Connect the account first.")
+        if row["platform"] not in {"facebook", "instagram", "linkedin"}:
+            raise HTTPException(422, "Past posts can be imported from Facebook, Instagram and LinkedIn.")
+        if row["platform"] == "linkedin" and not row["external_id"].startswith("urn:li:organization:"):
+            raise HTTPException(422, "LinkedIn shares post history for organization pages only, not personal profiles.")
+        if row["import_requested_at"] and (not row["imported_at"] or row["imported_at"] < row["import_requested_at"]):
+            raise HTTPException(409, "An import is already running for this account.")
+        conn.execute("UPDATE accounts SET import_requested_at=now(),import_months=%s WHERE id=%s", (body.months, aid))
+        core.audit(conn, bid, "posts.import_requested", actor["id"], account_id=aid, months=body.months)
+    return {"ok": True}
 
 
 # ---------- posts ----------
@@ -268,3 +294,76 @@ async def meta_webhook(request: Request):
                 (sorted(targets)[:100],))
     return {"ok": True}
 
+
+
+# ---------- Meta deauthorize and data deletion ----------
+
+def signed_request(raw):
+    """Decode Meta's signed_request (base64url signature, a dot, base64url JSON) after checking its HMAC."""
+    secret = os.getenv("META_APP_SECRET", "")
+    try:
+        signature, payload = raw.split(".", 1)
+        decode = lambda part: base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+        expected = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).digest()
+        if not secret or not hmac.compare_digest(decode(signature), expected):
+            raise HTTPException(403, "Signature check failed.")
+        data = json.loads(decode(payload))
+    except (ValueError, binascii.Error):
+        raise HTTPException(422, "Unreadable signed request.")
+    if data.get("algorithm", "").upper() != "HMAC-SHA256" or not str(data.get("user_id", "")):
+        raise HTTPException(422, "Unreadable signed request.")
+    return str(data["user_id"])
+
+
+def forget_meta_user(user_id, kind):
+    """Disconnect every Page and Instagram account the user connected and remove their tokens."""
+    code = secrets.token_hex(8)
+    with core.db() as conn:
+        rows = conn.execute(
+            """UPDATE accounts SET token=NULL,refresh_token=NULL,is_default=false,status='disconnected',meta_user_id=''
+               WHERE meta_user_id=%s RETURNING id,business_id,label""", (user_id,)).fetchall()
+        for row in rows:
+            core.notify(conn, row["business_id"], "account_expired",
+                        f"{row['label']} was disconnected because the Facebook user who connected it removed the app. "
+                        "Reconnect it in Social accounts to keep posting.")
+            core.audit(conn, row["business_id"], "account.meta_" + kind, None, account_id=row["id"])
+        conn.execute("""INSERT INTO data_deletions(code,meta_user_id,kind,accounts,completed_at)
+                        VALUES (%s,%s,%s,%s,now())""", (code, user_id, kind, len(rows)))
+    return code
+
+
+async def form_field(request, name):
+    fields = parse_qs((await request.body()).decode("utf-8", "replace"))
+    return (fields.get(name) or [""])[0]
+
+
+@router.post("/api/webhooks/meta/deauthorize")
+async def meta_deauthorize(request: Request):
+    """Meta calls this when someone removes the app from their Facebook account."""
+    forget_meta_user(signed_request(await form_field(request, "signed_request")), "deauthorize")
+    return {"ok": True}
+
+
+@router.post("/api/webhooks/meta/data-deletion")
+async def meta_data_deletion(request: Request):
+    """Meta's data deletion callback: remove the user's data and return where they can check the result."""
+    code = forget_meta_user(signed_request(await form_field(request, "signed_request")), "deletion")
+    return {"url": f"{core.ORIGIN}/api/webhooks/meta/deletion/{code}", "confirmation_code": code}
+
+
+@router.get("/api/webhooks/meta/deletion/{code}")
+def deletion_status(code: str):
+    with core.db() as conn:
+        row = conn.execute("SELECT * FROM data_deletions WHERE code=%s", (code,)).fetchone()
+    if not row:
+        raise HTTPException(404, "No deletion request has this code.")
+    contact = os.getenv("SUPPORT_EMAIL", "")
+    body = (f"<h1>Data deletion request {html.escape(code)}</h1>"
+            f"<p>Received {row['created_at']:%d %B %Y}. "
+            + (f"Completed {row['completed_at']:%d %B %Y}. " if row["completed_at"] else "In progress. ")
+            + f"We removed the access to {row['accounts']} Facebook Page or Instagram account connection"
+            f"{'' if row['accounts'] == 1 else 's'} linked to your Facebook login and deleted the stored access tokens.</p>"
+            "<p>Posts a business published on its own Page stay on that Page; the business can remove them there.</p>"
+            + (f"<p>Questions: <a href=\"mailto:{html.escape(contact)}\">{html.escape(contact)}</a></p>" if contact else ""))
+    return HTMLResponse(f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+                        f"<title>Data deletion</title><body style='font:16px/1.5 system-ui;max-width:640px;margin:40px auto;padding:0 16px'>{body}")

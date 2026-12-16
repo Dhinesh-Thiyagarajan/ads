@@ -3,7 +3,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
@@ -44,6 +44,8 @@ class AccountChoice:
     refresh_token: str | None
     expires_at: str | None
     scopes: list[str]
+    # The Facebook user who granted access, for Meta's deauthorize and data-deletion callbacks.
+    owner_id: str = ""
 
 
 def credentials(platform):
@@ -175,6 +177,10 @@ def exchange(platform, code):
     granted = [item["permission"] for item in grants.get("data",[]) if item["status"]=="granted"]
     if set(scopes(platform)) - set(granted):
         raise SocialError("Required Meta permissions were declined or have not been granted to this app.")
+    try:
+        owner = str(json_body(call("GET",f"{GRAPH}/me",token=access,params={"fields":"id"})).get("id",""))
+    except SocialError:
+        owner = ""
     page_fields = "id,name,access_token,tasks"
     if platform == "instagram":
         page_fields += ",instagram_business_account{id,username}"
@@ -192,7 +198,7 @@ def exchange(platform, code):
                 if not instagram:
                     continue
                 target,label = instagram["id"],instagram.get("username",page["name"])
-            choices.append(AccountChoice(str(target),label,page["access_token"],None,None,granted))
+            choices.append(AccountChoice(str(target),label,page["access_token"],None,None,granted,owner))
         paging = result.get("paging",{})
         cursor = paging.get("cursors",{}).get("after")
         if not paging.get("next") or not cursor:
@@ -451,3 +457,114 @@ def reply(platform, comment_id, message, token):
     target = quote(comment_id,safe="")
     edge = "replies" if platform == "instagram" else "comments"
     return remote_id(call("POST",f"{GRAPH}/{target}/{edge}",token=token,data={"message":message},actual_publish=True))
+
+
+# ---------- importing past posts ----------
+
+HISTORY_LIMIT = 100
+# Imported images are only fetched from the platforms' own image servers.
+IMAGE_HOSTS = (".fbcdn.net", ".cdninstagram.com", ".licdn.com")
+
+
+def history(platform, account, token, since, limit=HISTORY_LIMIT):
+    """Posts an account published since `since` (aware datetime), newest first, with the counts the listing gives.
+
+    Each item: id, caption, published (ISO time), image (URL or ''), link, kind (image, carousel, text, video), values.
+    Videos and Reels are returned with kind 'video' so the caller can skip them."""
+    cutoff = since.timestamp()
+    found = []
+    if platform in ("facebook", "instagram"):
+        target = quote(account["external_id"], safe="")
+        if platform == "facebook":
+            url, params = f"{GRAPH}/{target}/published_posts", {
+                "fields": "id,message,created_time,full_picture,permalink_url,attachments{media_type},shares,"
+                          "reactions.limit(0).summary(true),comments.limit(0).summary(true)",
+                "since": int(cutoff), "limit": 50}
+        else:
+            url, params = f"{GRAPH}/{target}/media", {
+                "fields": "id,caption,media_type,media_product_type,media_url,thumbnail_url,permalink,timestamp,"
+                          "like_count,comments_count", "limit": 50}
+        for _ in range(10):
+            body = json_body(call("GET", url, token=token, params=params))
+            entries = [entry for entry in map(lambda item: meta_history_item(platform, item), body.get("data", [])) if entry]
+            found += [entry for entry in entries if entry["time"] >= cutoff]
+            older = any(entry["time"] < cutoff for entry in entries)
+            after = body.get("paging", {}).get("cursors", {}).get("after")
+            if older or not after or not body.get("paging", {}).get("next") or len(found) >= limit:
+                break
+            params = params | {"after": after}
+    elif platform == "linkedin":
+        if not account["external_id"].startswith("urn:li:organization:"):
+            raise SocialError("LinkedIn only shares post history for organization pages, not personal profiles.")
+        start = 0
+        for _ in range(4):
+            body = json_body(call("GET", f"{LINKEDIN}/rest/posts", token=token, linkedin=True, params={
+                "q": "author", "author": account["external_id"], "count": 50, "start": start, "sortBy": "CREATED"}))
+            elements = body.get("elements", [])
+            for item in elements:
+                when = (item.get("publishedAt") or item.get("createdAt") or 0) / 1000
+                if item.get("lifecycleState", "PUBLISHED") != "PUBLISHED" or when < cutoff:
+                    continue
+                content = item.get("content") or {}
+                media_id = (content.get("media") or {}).get("id", "")
+                kind = ("video" if media_id.startswith("urn:li:video:") else "carousel" if content.get("multiImage")
+                        else "image" if media_id else "text")
+                found.append({"id": item["id"], "caption": item.get("commentary", ""), "time": when,
+                              "image": "", "link": f"https://www.linkedin.com/feed/update/{item['id']}/", "kind": kind,
+                              "values": {}})
+            if len(elements) < 50 or len(found) >= limit or (elements and min(
+                    (e.get("publishedAt") or e.get("createdAt") or 0) / 1000 for e in elements) < cutoff):
+                break
+            start += 50
+    else:
+        raise SocialError("Post history can be imported from Facebook, Instagram and LinkedIn.")
+    found.sort(key=lambda item: item["time"], reverse=True)
+    return found[:limit]
+
+
+def meta_history_item(platform, item):
+    try:
+        if platform == "facebook":
+            when = parse_time(item["created_time"])
+            media_types = [a.get("media_type", "") for a in (item.get("attachments") or {}).get("data", [])]
+            kind = ("video" if "video" in media_types else "carousel" if "album" in media_types
+                    else "image" if item.get("full_picture") else "text")
+            values = {"reactions": item.get("reactions", {}).get("summary", {}).get("total_count", 0),
+                      "comments": item.get("comments", {}).get("summary", {}).get("total_count", 0),
+                      "shares": (item.get("shares") or {}).get("count", 0)}
+            return {"id": str(item["id"]), "caption": item.get("message", ""), "time": when,
+                    "image": item.get("full_picture", ""), "link": item.get("permalink_url", ""), "kind": kind, "values": values}
+        when = parse_time(item["timestamp"])
+        media_type = item.get("media_type", "")
+        kind = ("video" if media_type == "VIDEO" or item.get("media_product_type") == "REELS"
+                else "carousel" if media_type == "CAROUSEL_ALBUM" else "image")
+        return {"id": str(item["id"]), "caption": item.get("caption", ""), "time": when,
+                "image": item.get("media_url") or item.get("thumbnail_url", ""), "link": item.get("permalink", ""),
+                "kind": kind, "values": {"likes": item.get("like_count", 0), "comments": item.get("comments_count", 0)}}
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def parse_time(value):
+    # Meta writes offsets as +0000, which fromisoformat reads from Python 3.11.
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+
+
+def fetch_image(url):
+    """Download a post image from a platform image server, or return None."""
+    parts = urlsplit(url or "")
+    if parts.scheme != "https" or not (parts.hostname or "").endswith(IMAGE_HOSTS):
+        return None
+    try:
+        with httpx.Client(timeout=20, trust_env=False, follow_redirects=False) as client, \
+                client.stream("GET", url) as response:
+            if response.status_code != 200:
+                return None
+            data = b""
+            for chunk in response.iter_bytes():
+                data += chunk
+                if len(data) > 10 * 1024 * 1024:
+                    return None
+            return data
+    except httpx.HTTPError:
+        return None

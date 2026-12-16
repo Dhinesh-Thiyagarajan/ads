@@ -248,6 +248,11 @@ class Regenerate(Revision):
     instructions: str = Field(default="", max_length=500)
 
 
+class ImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    months: int = Field(default=6, ge=1, le=12)
+
+
 class Reschedule(Revision):
     scheduled_at: datetime
 

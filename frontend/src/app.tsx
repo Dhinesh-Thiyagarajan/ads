@@ -92,6 +92,7 @@ function Auth({complete}:{complete:()=>Promise<void>}) {
       {!register&&demos.length>0&&<div className="demo-logins"><strong>Demo accounts (this computer only)</strong>
         {demos.map(d=><div className="demo-login" key={d.email}><div><b>{d.label}</b><small>{d.email}</small><small>Password: <code>{d.password}</code></small></div>
           <button type="button" className="button small" onClick={()=>{setEmail(d.email);setPassword(d.password);setError('');}}>Use</button></div>)}</div>}
+      <small className="legal-links"><a href="/privacy">Privacy policy</a> · <a href="/terms">Terms of service</a></small>
     </form></main></div>;
 }
 

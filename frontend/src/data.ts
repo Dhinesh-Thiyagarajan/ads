@@ -45,7 +45,8 @@ export const blankProfile: Profile = {
 };
 export type Account = {
   id:number; platform:Platform; label:string; external_id:string; is_default:boolean; expires_at:string|null;
-  status:'connected'|'expired'
+  status:'connected'|'expired'; import_requested_at:string|null; imported_at:string|null;
+  import_result:{imported?:number;existing?:number;videos?:number;error?:string};
 };
 export type Post = {
   id:number; platform:Platform; topic:string; category:string; caption:string; hashtags:string[]; status:Status;
