@@ -205,6 +205,14 @@ def campaign_name(campaign):
     return f"TwoByte #{campaign['id']} · {campaign['name']}"[:250]
 
 
+def facebook_story(post):
+    """The id of the post as published on a Facebook Page, which an ad can boost as it is."""
+    external = post.get("external_id") or ""
+    if post.get("platform") == "facebook" and post.get("status") == "published" and "_" in external:
+        return external
+    return None
+
+
 def validate(campaign, post):
     """Raise ValueError with a readable reason when a campaign cannot be launched as configured."""
     copy, audience = campaign["copy"], campaign["audience"]
@@ -224,6 +232,12 @@ def validate(campaign, post):
     if campaign["objective"] == "engagement":
         if post["platform"] != "facebook" or post["status"] != "published" or "_" not in (post["external_id"] or ""):
             raise ValueError("Engagement boosts need a post that is already published on a Facebook Page.")
+    elif campaign["objective"] == "reach":
+        if not facebook_story(post):
+            if not post["media_ids"]:
+                raise ValueError("Reach ads need the post's image.")
+            if not copy.get("primary_text"):
+                raise ValueError("Add the ad text.")
     else:
         if not link:
             raise ValueError("Traffic ads need a landing page link.")
@@ -351,12 +365,130 @@ def google_launch(campaign, account, token):
     return created
 
 
+# ---------- auto budget: one shared Meta campaign per client and month ----------
+
+def pool_name(pool):
+    return f"TwoByte auto budget · {pool['month']:%B %Y}"
+
+
+def pool_create(pool, account, budget, end_at):
+    """Create the month's shared campaign, paused. Its lifetime budget is enforced by Meta, and Meta moves it
+    between the ad sets (one per boosted post) by reach."""
+    if account["sandbox"]:
+        return {"campaign_id": f"sandbox-pool-{pool['id']}"}
+    token = access_token(account)
+    return {"campaign_id": request("POST", f"{GRAPH}/{account['external_id']}/campaigns", token=token, data={
+        "name": pool_name(pool), "status": "PAUSED", "objective": "OUTCOME_AWARENESS", "special_ad_categories": "[]",
+        "lifetime_budget": str(minor_units(budget, pool["currency"])), "bid_strategy": "LOWEST_COST_WITHOUT_CAP",
+        "stop_time": end_at.isoformat()})["id"]}
+
+
+def pool_add(pool, campaign, account, post, image_path, page_id):
+    """Add one boosted post to the shared campaign: an ad set optimising for reach, its creative and ad.
+    The ad set has no budget of its own; it is created paused and switched on last."""
+    if account["sandbox"]:
+        return {"adset_id": f"sandbox-adset-{campaign['id']}", "ad_id": f"sandbox-ad-{campaign['id']}"}
+    token = access_token(account)
+    act, copy, audience = account["external_id"], campaign["copy"], campaign["audience"]
+    created = {}
+    try:
+        targeting = {"geo_locations": {"countries": audience.get("countries") or ["IN"]},
+                     "age_min": audience.get("age_min", 18), "age_max": audience.get("age_max", 65),
+                     "targeting_automation": {"advantage_audience": 0}}
+        created["adset_id"] = request("POST", f"{GRAPH}/{act}/adsets", token=token, data={
+            "name": campaign_name(campaign), "campaign_id": pool["external"]["campaign_id"], "status": "PAUSED",
+            "start_time": max(campaign["start_at"], core.utcnow()).isoformat(), "end_time": campaign["end_at"].isoformat(),
+            "billing_event": "IMPRESSIONS", "optimization_goal": "REACH", "targeting": core_json(targeting)})["id"]
+        story = facebook_story(post)
+        if story:
+            creative = {"object_story_id": story}
+        else:
+            if not page_id:
+                raise SocialError("Choose the Facebook Page the ad runs as. Reconnect Meta Ads if none are listed.")
+            with image_path.open("rb") as image:
+                uploaded = request("POST", f"{GRAPH}/{act}/adimages", token=token,
+                                   files={"filename": ("creative.jpg", image, "image/jpeg")})
+            image_hash = next(iter(uploaded.get("images", {}).values()))["hash"]
+            if copy.get("link"):
+                spec = {"link_data": {"image_hash": image_hash, "link": copy["link"], "message": copy.get("primary_text", ""),
+                                      "name": copy.get("headline", ""), "description": copy.get("description", ""),
+                                      "call_to_action": {"type": copy.get("call_to_action", "LEARN_MORE"),
+                                                         "value": {"link": copy["link"]}}}}
+            else:
+                spec = {"photo_data": {"image_hash": image_hash, "caption": copy.get("primary_text", "")}}
+            creative = {"object_story_spec": core_json({"page_id": page_id, **spec})}
+        created["creative_id"] = request("POST", f"{GRAPH}/{act}/adcreatives", token=token,
+                                         data={"name": campaign_name(campaign), **creative})["id"]
+        created["ad_id"] = request("POST", f"{GRAPH}/{act}/ads", token=token, data={
+            "name": campaign_name(campaign), "adset_id": created["adset_id"], "status": "ACTIVE",
+            "creative": core_json({"creative_id": created["creative_id"]})})["id"]
+        request("POST", f"{GRAPH}/{created['adset_id']}", token=token, data={"status": "ACTIVE"}, actual_spend=True)
+    except SocialError as exc:
+        raise LaunchError(str(exc), created, uncertain=exc.uncertain, expired=exc.expired) from exc
+    except (KeyError, StopIteration, TypeError) as exc:
+        raise LaunchError("Meta returned an incomplete response while building the ad.", created) from exc
+    return created
+
+
+def pool_budget(pool, account, budget):
+    """Set the shared campaign's lifetime budget (never below what it has already spent)."""
+    if account["sandbox"]:
+        return
+    request("POST", f"{GRAPH}/{pool['external']['campaign_id']}", token=access_token(account),
+            data={"lifetime_budget": str(minor_units(budget, pool["currency"]))})
+
+
+def pool_set_active(pool, account, active):
+    if account["sandbox"] or not pool["external"].get("campaign_id"):
+        return
+    request("POST", f"{GRAPH}/{pool['external']['campaign_id']}", token=access_token(account),
+            data={"status": "ACTIVE" if active else "PAUSED"}, actual_spend=active)
+
+
+def ad_quality(campaign_id):
+    """Sandbox only: people reached per rupee, fixed for each ad so that some ads are clearly stronger."""
+    return 40 + int(core.digest(f"reach-{campaign_id}")[:6], 16) % 160
+
+
+def simulate_pool(pool, members, now=None):
+    """Sandbox delivery for a shared campaign: the rest of the budget is spread evenly over the rest of the
+    month (about 92% delivered), and Meta's optimiser gives stronger ads a larger share."""
+    now = now or core.utcnow()
+    spends = {row["id"]: Decimal(row["spend"]) for row in members}
+    live = [row for row in members if row["status"] == "active" and row["start_at"] < now]
+    since = pool["synced_at"] or min((row["synced_at"] or row["start_at"] for row in live), default=now)
+    month_end = max((row["end_at"] for row in members), default=now)
+    until = min(now, month_end)
+    if live and until > since:
+        remaining = Decimal(pool["budget"]) - sum(spends.values())
+        days_left = Decimal(max((month_end - since) / timedelta(days=1), 1))
+        elapsed = Decimal((until - since) / timedelta(days=1))
+        amount = max(min(remaining, remaining / days_left * elapsed * Decimal("0.92")), Decimal(0))
+        weights = {row["id"]: Decimal(ad_quality(row["id"]) ** 2) for row in live}
+        total = sum(weights.values())
+        for row in live:
+            spends[row["id"]] += amount * weights[row["id"]] / total
+    results = {}
+    for row in members:
+        spend = spends[row["id"]].quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+        reach = int(spend * ad_quality(row["id"]))
+        impressions = int(reach * 1.35)
+        clicks = int(impressions * 0.012)
+        results[row["id"]] = (spend, {"reach": reach, "impressions": impressions, "clicks": clicks,
+                                      "ctr": round(clicks / impressions * 100, 2) if impressions else 0.0, "sandbox": True})
+    return results
+
+
 def set_active(campaign, account, active):
     external = campaign["external"]
     if account["sandbox"]:
         return
     token = access_token(account)
     if account["provider"] == "meta_ads":
+        if campaign.get("auto") and external.get("adset_id"):
+            # In the shared campaign only this post's ad set is switched; the others keep running.
+            request("POST", f"{GRAPH}/{external['adset_id']}", token=token, data={"status": "ACTIVE" if active else "PAUSED"})
+            return
         if external.get("campaign_id"):
             request("POST", f"{GRAPH}/{external['campaign_id']}", token=token, data={"status": "ACTIVE" if active else "PAUSED"})
         return
@@ -372,7 +504,8 @@ def report(campaign, account):
         return simulate(campaign)
     token = access_token(account)
     if account["provider"] == "meta_ads":
-        body = request("GET", f"{GRAPH}/{external['campaign_id']}/insights", token=token, params={
+        node = external["adset_id"] if campaign.get("auto") else external["campaign_id"]
+        body = request("GET", f"{GRAPH}/{node}/insights", token=token, params={
             "fields": "spend,impressions,reach,clicks,ctr,actions", "date_preset": "maximum"})
         row = (body.get("data") or [{}])[0]
         actions = {item.get("action_type"): float(item.get("value", 0)) for item in row.get("actions", []) or []}

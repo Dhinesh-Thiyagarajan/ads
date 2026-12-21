@@ -19,7 +19,27 @@ Turn the sandbox off in production.
 - Set a **monthly cap** on the Ads page. A campaign is approved only if its total budget fits in what is left of the cap. Live campaigns pause when the month's spend reaches it.
 - **Meta:** each ad set uses a lifetime budget with an end time, so Meta itself stops spending at the campaign total.
 - **Google:** Search campaigns have a daily budget and an end date. The app also pauses them when they reach their total. Google can spend up to twice the daily budget on a single day.
+- **Auto budget (Meta):** the ads share one Meta campaign per month whose lifetime budget is what's left of the cap. Meta can't spend past it (details below).
 - Every campaign is created **paused** and is switched on only after all its parts exist. If a launch fails part-way, the parts already created stay paused in your ad account. If the platform doesn't confirm the final step, the campaign is marked for you to check before relaunching.
+
+## Auto budget (Meta ads)
+
+Turn on **Auto budget** under *Spending limits* on the Ads page. Meta ads then have no budget of their own: they share the month's budget, and the money follows reach. Google ads keep their fixed daily budgets.
+
+- **Shared campaign:** each month's boosted posts go into one Meta campaign (objective *Awareness*, optimising for *Reach*). Each post is an ad set inside it.
+  - The campaign has a lifetime budget: what has been spent plus what's left of the monthly cap after fixed-budget ads. With a largest daily budget set, it's also limited to that amount × the days left.
+  - Meta spreads that budget over the rest of the month, and shifts it in real time toward the ad sets reaching the most people per rupee.
+- **Daily check, by the app:** once a day the app compares the ads. An ad is paused if both of these hold:
+  - it has had a fair test (default: at least ₹400 spent and 3 days live)
+  - it reaches fewer than half as many people per rupee as the best ad
+
+  It never pauses the last live ad. The same check raises or lowers the shared budget when the cap changes or a fixed-budget ad takes part of it, and closes the campaign when the month ends.
+- **Suggestions:** each week, the published posts from the last 30 days that reached at least 1.2× your usual post (and were never promoted) become ad drafts. At most two are open at a time. The AI writes the copy, and nothing spends until the owner approves.
+- **What's logged:** every change, with its reason, appears under *Auto budget → Recent changes*, and the owner gets a notification.
+- **Rules, not the AI, decide money:** all budget changes and pauses come from plain arithmetic rules. The AI only writes ad copy.
+- **Settings:** the owner turns auto budget and suggestions on or off. The account manager can change the fair test (`ads_test_spend`, `ads_test_days`) and the pause threshold (`ads_pause_ratio`, default 0.5).
+
+The sandbox simulates this: ads get different reach per rupee, and stronger ads take a larger share of the budget.
 
 ## Meta Ads
 

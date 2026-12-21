@@ -14,7 +14,7 @@ from .schemas import COMMENT_CATEGORIES, CampaignDraft, CampaignEdit, GrowthSett
 
 router = APIRouter()
 EDITABLE_CAMPAIGN = ("awaiting_approval", "rejected", "failed")
-CLIENT_SETTINGS = ("ads_monthly_cap", "ads_max_daily_budget")
+CLIENT_SETTINGS = ("ads_monthly_cap", "ads_max_daily_budget", "ads_auto_budget", "ads_suggest")
 
 
 def state(conn, bid):
@@ -47,6 +47,8 @@ def put_growth(bid: int, body: GrowthSettings, request: Request):
             # Clients set their own ad budgets; replies and refinement are set by the account manager.
             values = current | {key: values[key] for key in CLIENT_SETTINGS}
         conn.execute("UPDATE growth_state SET settings=%s WHERE business_id=%s", (Jsonb(values), bid))
+        # A new cap or daily limit reaches the auto budget on the next worker pass, not the next day.
+        conn.execute("UPDATE ad_pools SET rebalanced_at=NULL WHERE business_id=%s AND status='active'", (bid,))
         core.audit(conn, bid, "growth.configured", actor["id"])
     return {"ok": True}
 
@@ -82,7 +84,12 @@ def list_ads(bid: int, request: Request):
         start, end = growth.month_bounds(business["timezone"])
         spent = conn.execute("""SELECT COALESCE(sum(spend),0) AS total FROM ad_campaigns
                                 WHERE business_id=%s AND start_at>=%s AND start_at<%s""", (bid, start, end)).fetchone()["total"]
+        pools = conn.execute("""SELECT id,month,status,budget,spend,currency,error,rebalanced_at FROM ad_pools
+                                WHERE business_id=%s ORDER BY month DESC,id DESC LIMIT 6""", (bid,)).fetchall()
+        changes = conn.execute("""SELECT id,kind,reason,old_value,new_value,campaign_id,created_at FROM ad_budget_changes
+                                  WHERE business_id=%s ORDER BY id DESC LIMIT 30""", (bid,)).fetchall()
         return {"accounts": safe_ad_accounts(conn, bid), "campaigns": campaigns, "eligible_posts": eligible,
+                "pools": pools, "budget_changes": changes,
                 "month_spend": spent, "month_committed": growth.committed(conn, bid, business["timezone"]),
                 "settings": settings_for(conn, bid).model_dump(), "sandbox": ads.sandbox_enabled(),
                 "providers": {p: ads.configured(p) for p in ads.PROVIDERS}}
@@ -122,7 +129,7 @@ def disconnect_ad_account(bid: int, aid: int, request: Request):
 @router.post("/api/businesses/{bid}/ads/campaigns", status_code=201)
 def create_campaign(bid: int, body: CampaignDraft, request: Request):
     with core.db() as conn:
-        _, actor = core.tenant(conn, request, bid, feature="ads")
+        business, actor = core.tenant(conn, request, bid, feature="ads")
         core.rate_limit(f"ads-create:{actor['id']}", 30, 3600)
         post = conn.execute("""SELECT * FROM posts WHERE business_id=%s AND id=%s AND deleted_at IS NULL
                                AND status IN ('approved','scheduled','published')""", (bid, body.post_id)).fetchone()
@@ -135,19 +142,28 @@ def create_campaign(bid: int, body: CampaignDraft, request: Request):
         objective = "search" if account["provider"] == "google_ads" else body.objective
         if account["provider"] == "meta_ads" and objective == "search":
             objective = "traffic"
+        # With the auto budget on, Meta ads join the month's shared budget and are judged on reach.
+        auto = account["provider"] == "meta_ads" and settings_for(conn, bid).ads_auto_budget
         profile = conn.execute("SELECT details FROM profiles WHERE business_id=%s", (bid,)).fetchone()["details"]
         link = body.link or profile.get("website", "")
         start = max(body.start_at or core.utcnow(), core.utcnow())
         daily = Decimal(str(body.daily_budget)).quantize(Decimal("0.01"))
+        if auto:
+            objective, daily = "reach", Decimal(0)
+            start, end = growth.auto_window(start, business["timezone"])
+        else:
+            if daily <= 0:
+                raise HTTPException(422, "Set a daily budget.")
+            end = start + timedelta(days=body.days)
         audience = body.audience.model_dump()
         if not audience["locations"] and profile.get("location") and account["provider"] == "google_ads":
             audience["locations"] = [profile["location"]]
         row = conn.execute(
             """INSERT INTO ad_campaigns(business_id,post_id,ad_account_id,provider,name,objective,daily_budget,total_budget,
-                 currency,start_at,end_at,audience,copy) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
-            (bid, post["id"], account["id"], account["provider"], post["topic"][:120], objective, daily, daily * body.days,
-             account["currency"], start, start + timedelta(days=body.days), Jsonb(audience),
-             Jsonb({"link": link, "call_to_action": "LEARN_MORE"}))).fetchone()
+                 currency,start_at,end_at,audience,copy,auto) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+            (bid, post["id"], account["id"], account["provider"], post["topic"][:120], objective, daily,
+             daily * body.days if not auto else Decimal(0), account["currency"], start, end, Jsonb(audience),
+             Jsonb({"link": link, "call_to_action": "LEARN_MORE"}), auto)).fetchone()
         core.audit(conn, bid, "ads.campaign_drafted", actor["id"], post["id"], campaign_id=row["id"])
         return row
 
@@ -155,17 +171,23 @@ def create_campaign(bid: int, body: CampaignDraft, request: Request):
 @router.put("/api/businesses/{bid}/ads/campaigns/{cid}")
 def edit_campaign(bid: int, cid: int, body: CampaignEdit, request: Request):
     with core.db() as conn:
-        _, actor = core.tenant(conn, request, bid, feature="ads")
+        business, actor = core.tenant(conn, request, bid, feature="ads")
         row = campaign_row(conn, bid, cid, True)
         if row["revision"] != body.revision or row["status"] not in EDITABLE_CAMPAIGN or row["uncertain"]:
             raise HTTPException(409, "This campaign changed or is running. Refresh before editing.")
         daily = Decimal(str(body.daily_budget)).quantize(Decimal("0.01"))
+        if row["auto"]:
+            daily, total = Decimal(0), Decimal(0)
+            start, end = growth.auto_window(max(body.start_at, core.utcnow()), business["timezone"])
+        else:
+            if daily <= 0:
+                raise HTTPException(422, "Set a daily budget.")
+            total, start, end = daily * body.days, body.start_at, body.start_at + timedelta(days=body.days)
         copy = body.copy_.model_dump() | {key: row["copy"][key] for key in ("page_id",) if key in row["copy"]}
         updated = conn.execute(
             """UPDATE ad_campaigns SET daily_budget=%s,total_budget=%s,start_at=%s,end_at=%s,audience=%s,copy=%s,
                revision=revision+1,status='awaiting_approval',approved_hash=NULL,error=NULL WHERE id=%s RETURNING *""",
-            (daily, daily * body.days, body.start_at, body.start_at + timedelta(days=body.days),
-             Jsonb(body.audience.model_dump()), Jsonb(copy), cid)).fetchone()
+            (daily, total, start, end, Jsonb(body.audience.model_dump()), Jsonb(copy), cid)).fetchone()
         core.audit(conn, bid, "ads.campaign_edited", actor["id"], campaign_id=cid, revision=updated["revision"])
         return updated
 
@@ -209,8 +231,13 @@ def campaign_action(bid: int, cid: int, action: str, body: Revision, request: Re
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
         account = conn.execute("SELECT * FROM ad_accounts WHERE id=%s", (row["ad_account_id"],)).fetchone()
+        pool = conn.execute("SELECT * FROM ad_pools WHERE id=%s", (row["pool_id"],)).fetchone() if row["pool_id"] else None
         try:
             ads.set_active(row, account, action == "resume")
+            # Reaching the cap pauses the whole shared campaign; resuming an ad in it restarts it.
+            if action == "resume" and pool and pool["status"] == "paused":
+                ads.pool_set_active(pool, account, True)
+                conn.execute("UPDATE ad_pools SET status='active',error=NULL,rebalanced_at=NULL WHERE id=%s", (pool["id"],))
         except ads.SocialError as exc:
             raise HTTPException(502, str(exc)) from exc
         conn.execute("UPDATE ad_campaigns SET status=%s,synced_at=now(),error=NULL WHERE id=%s",

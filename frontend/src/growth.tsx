@@ -1,7 +1,7 @@
 import {ArrowRight, Ban, CheckCircle2, ExternalLink, FlaskConical, Lightbulb, MessageSquareReply, Pause, Play, RefreshCw, RotateCcw, Send, Trophy} from 'lucide-react';
 import {useCallback, useEffect, useState, type ReactNode} from 'react';
 import {adProviderName, api, commentCategoryName, dateInput, errorMessage, money, platformName, root, timeLabel, zonedISO,
-  type AdAccount, type AdProvider, type Campaign, type CampaignStatus, type CommentCategory, type CommentStatus, type GrowthSettings,
+  type AdAccount, type AdPool, type AdProvider, type BudgetChange, type Campaign, type CampaignStatus, type CommentCategory, type CommentStatus, type GrowthSettings,
   type GuidanceVersion, type Platform, type RankedPost, type Snapshot, type SocialComment,canManage} from './data';
 import {Empty, PageTitle, PlatformLabel} from './common';
 
@@ -144,7 +144,35 @@ const campaignTone: Record<CampaignStatus,[string,string]> = {
 };
 
 type AdsData={accounts:AdAccount[];campaigns:Campaign[];eligible_posts:{id:number;topic:string;platform:Platform;status:string;media_ids:number[];external_id:string|null}[];
+  pools:AdPool[];budget_changes:BudgetChange[];
   month_spend:number|string;month_committed:number|string;settings:GrowthSettings;sandbox:boolean;providers:Record<AdProvider,boolean>};
+
+/** People reached per unit of money: how the auto budget compares ads. */
+function reachRate(c:Campaign) {
+  const spend=Number(c.spend), reached=Number(c.metrics.reach??c.metrics.impressions??0);
+  return spend>0?reached/spend:0;
+}
+
+function AutoBudget({data,zone}:{data:AdsData;zone:string}) {
+  const pool=data.pools.find(p=>p.status!=='closed');
+  const settings=data.settings;
+  if(!settings.ads_auto_budget&&!pool&&!data.budget_changes.length)return null;
+  const budget=Number(pool?.budget??0), spend=Number(pool?.spend??0);
+  const month=pool?new Date(pool.month+'T00:00:00').toLocaleDateString(undefined,{month:'long'}):'';
+  return <section className="panel padded form-stack section-gap"><h2>Auto budget</h2>
+    {pool?<><div className="campaign-figures"><span><strong>{money(spend,pool.currency)}</strong> spent in {month}</span>
+        <span>{money(budget,pool.currency)} budget</span><span>{pool.status==='paused'?'Paused':'Running'}</span></div>
+      <div className="budget-bar" aria-label="Auto budget used"><i style={{width:Math.min(100,budget?spend/budget*100:0)+'%'}}/></div>
+      {pool.error&&<p className="warning-text">{pool.error}</p>}</>
+      :<p className="muted">No auto-budget ads this month yet. Approve a Meta ad or a suggested boost to start.</p>}
+    <p className="muted">Meta ads share one budget: what's left of your monthly cap, spread over the rest of the month. Meta moves it
+      toward the ads that reach the most people per {pool?.currency??'rupee'}. Once a day we pause an ad that has spent at
+      least {money(settings.ads_test_spend,pool?.currency??'INR')} over {settings.ads_test_days} days and reaches under {Math.round(settings.ads_pause_ratio*100)}% of
+      the best ad's people per {pool?.currency??'rupee'}.</p>
+    {!!data.budget_changes.length&&<><h3>Recent changes</h3><ul className="change-list">{data.budget_changes.slice(0,12).map(change=>
+      <li key={change.id}><small className="muted">{timeLabel(change.created_at,zone)}</small> {change.reason}</li>)}</ul></>}
+  </section>;
+}
 
 export function Ads({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>}) {
   const bid=snap.business.id, owner=canManage(snap.business);
@@ -175,7 +203,13 @@ export function Ads({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>}) {
         <SettingsForm bid={bid} settings={data.settings} owner={owner} refresh={load}>{(value,set)=><div className="form-grid">
           <label>Monthly cap ({currency})<input type="number" min={0} step="any" value={value.ads_monthly_cap} onChange={e=>set({...value,ads_monthly_cap:+e.target.value})}/></label>
           <label>Largest daily budget ({currency}, 0 = no limit)<input type="number" min={0} step="any" value={value.ads_max_daily_budget} onChange={e=>set({...value,ads_max_daily_budget:+e.target.value})}/></label>
-          <small className="muted full">A campaign is approved only if its total budget fits in what is left of the monthly cap. Live campaigns pause automatically when the month's spend reaches the cap.</small>
+          <label className="check-label full"><input type="checkbox" checked={value.ads_auto_budget} onChange={e=>set({...value,ads_auto_budget:e.target.checked})}/>
+            Auto budget for Meta ads: share the month's budget and move it to the ads with the best reach</label>
+          {value.ads_auto_budget&&<label className="check-label full"><input type="checkbox" checked={value.ads_suggest} onChange={e=>set({...value,ads_suggest:e.target.checked})}/>
+            Suggest my best posts to boost each week (you approve each one)</label>}
+          <small className="muted full">{value.ads_auto_budget
+            ?'Meta ads have no budget of their own: they share what is left of the monthly cap. Google ads keep a fixed daily budget. Everything pauses automatically when the month\'s spend reaches the cap.'
+            :'A campaign is approved only if its total budget fits in what is left of the monthly cap. Live campaigns pause automatically when the month\'s spend reaches the cap.'}</small>
         </div>}</SettingsForm></section>
       <section className="panel padded form-stack"><h2>Ad accounts</h2>
         {data.accounts.map(a=><div className="account-row" key={a.id}><div><strong>{a.label}</strong>
@@ -191,6 +225,7 @@ export function Ads({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>}) {
         {!data.providers.meta_ads&&!data.providers.google_ads&&<small className="muted">Real ad accounts need Meta or Google API credentials on the server. {data.sandbox?'Until then, use a sandbox account to try the workflow.':''}</small>}
       </section>
     </div>
+    <AutoBudget data={data} zone={snap.business.timezone}/>
     <Promote bid={bid} data={data} done={load}/>
     <h2 className="section-title">Campaigns</h2>
     {data.campaigns.length?<div className="campaign-list">{data.campaigns.map(c=><CampaignCard key={c.id+':'+c.revision} c={c} snap={snap} owner={owner} after={async()=>{await load();await refresh();}}/>)}</div>
@@ -203,6 +238,7 @@ function Promote({bid,data,done}:{bid:number;data:AdsData;done:()=>Promise<void>
   const [form,setForm]=useState({post_id:0,ad_account_id:0,objective:'traffic',daily_budget:300,days:7,countries:'IN',age_min:18,age_max:65,locations:'',link:''});
   const {busy,error,success,run}=useAction(done);
   const account=accounts.find(a=>a.id===form.ad_account_id);
+  const auto=data.settings.ads_auto_budget&&account?.provider==='meta_ads';
   if(!accounts.length||!data.eligible_posts.length)return <div className="panel padded section-gap"><h2>Promote a post</h2>
     <p className="muted">{!accounts.length?'Connect an ad account first.':'Approve a post first. Only approved, scheduled or published posts can be promoted.'}</p></div>;
   return <form className="panel padded form-stack section-gap" onSubmit={e=>{e.preventDefault();void run(()=>api(root(bid)+'/ads/campaigns','POST',{
@@ -215,18 +251,20 @@ function Promote({bid,data,done}:{bid:number;data:AdsData;done:()=>Promise<void>
         {data.eligible_posts.map(p=><option key={p.id} value={p.id}>{p.topic} ({platformName[p.platform]}, {p.status})</option>)}</select></label>
       <label>Ad account<select required value={form.ad_account_id||''} onChange={e=>setForm({...form,ad_account_id:+e.target.value})}><option value="" disabled>Choose an account</option>
         {accounts.map(a=><option key={a.id} value={a.id}>{a.label}</option>)}</select></label>
-      {account?.provider!=='google_ads'?<label>Goal<select value={form.objective} onChange={e=>setForm({...form,objective:e.target.value})}>
+      {auto?<label>Budget<input value="Auto budget (most reach)" disabled/></label>
+        :account?.provider!=='google_ads'?<label>Goal<select value={form.objective} onChange={e=>setForm({...form,objective:e.target.value})}>
         <option value="traffic">Website visits (uses the post image)</option><option value="engagement">Boost the published Facebook post</option></select></label>
         :<label>Campaign type<input value="Google Search ads" disabled/></label>}
-      <label>Daily budget ({account?.currency??'INR'})<input type="number" min={1} step="any" required value={form.daily_budget} onChange={e=>setForm({...form,daily_budget:+e.target.value})}/></label>
-      <label>Days<input type="number" min={1} max={90} required value={form.days} onChange={e=>setForm({...form,days:+e.target.value})}/></label>
+      {!auto&&<><label>Daily budget ({account?.currency??'INR'})<input type="number" min={1} step="any" required value={form.daily_budget} onChange={e=>setForm({...form,daily_budget:+e.target.value})}/></label>
+      <label>Days<input type="number" min={1} max={90} required value={form.days} onChange={e=>setForm({...form,days:+e.target.value})}/></label></>}
       <label>Countries (two-letter codes)<input value={form.countries} onChange={e=>setForm({...form,countries:e.target.value})} placeholder="IN"/></label>
       {account?.provider==='google_ads'?<label>Cities or regions (comma separated)<input value={form.locations} onChange={e=>setForm({...form,locations:e.target.value})} placeholder="Chennai"/></label>
         :<><label>Minimum age<input type="number" min={18} max={65} value={form.age_min} onChange={e=>setForm({...form,age_min:+e.target.value})}/></label>
         <label>Maximum age<input type="number" min={18} max={65} value={form.age_max} onChange={e=>setForm({...form,age_max:+e.target.value})}/></label></>}
       <label className="full">Landing page (defaults to your website)<input type="url" value={form.link} onChange={e=>setForm({...form,link:e.target.value})} placeholder="https://"/></label>
     </div>
-    <p className="muted">Total budget: <strong>{money(form.daily_budget*form.days,account?.currency??'INR')}</strong>. You review the ad copy and approve before anything is spent.</p>
+    <p className="muted">{auto?<>This ad joins the month's auto budget and runs until the month ends. It gets more money if it reaches more people.</>
+      :<>Total budget: <strong>{money(form.daily_budget*form.days,account?.currency??'INR')}</strong>.</>} You review the ad copy and approve before anything is spent.</p>
     <Feedback error={error} success={success}/>
     <button className="primary" disabled={busy}>Create ad draft</button>
   </form>;
@@ -253,12 +291,15 @@ function CampaignCard({c,snap,owner,after}:{c:Campaign;snap:Snapshot;owner:boole
   }
   const act=(name:string)=>api(root(bid)+'/ads/campaigns/'+c.id+'/'+name,'POST',{revision:c.revision});
   return <article className="panel padded campaign-card">
-    <div className="between"><div><strong>{c.topic}</strong><small className="muted block">{adProviderName[c.provider]} · {c.account_label} · {c.objective==='search'?'Search ads':c.objective==='engagement'?'Post boost':'Website visits'}</small></div>
+    <div className="between"><div><strong>{c.topic}</strong><small className="muted block">{adProviderName[c.provider]} · {c.account_label} · {c.objective==='search'?'Search ads':c.objective==='engagement'?'Post boost':c.objective==='reach'?'Reach':'Website visits'}{c.source==='suggested'?' · suggested':''}</small></div>
       <span className={'pill '+tone}><i/>{label}</span></div>
-    <div className="campaign-figures"><span><strong>{money(c.daily_budget,c.currency)}</strong>/day</span><span>{days} days · {money(total,c.currency)} total</span>
+    {c.note&&<p className="muted">{c.note}</p>}
+    <div className="campaign-figures">{c.auto?<span><strong>Auto budget</strong> · shared, follows reach</span>
+      :<><span><strong>{money(c.daily_budget,c.currency)}</strong>/day</span><span>{days} days · {money(total,c.currency)} total</span></>}
       <span>{timeLabel(c.start_at,zone)} → {timeLabel(c.end_at,zone)}</span></div>
-    {['active','paused','completed'].includes(c.status)&&<><div className="budget-bar" aria-label="Budget used"><i style={{width:Math.min(100,spend/total*100)+'%'}}/></div>
-      <div className="analytics-values"><span>{money(spend,c.currency)} spent</span>{Object.entries(c.metrics).filter(([,v])=>typeof v==='number').map(([k,v])=><span key={k}>{(v as number).toLocaleString()} {k}</span>)}</div></>}
+    {['active','paused','completed'].includes(c.status)&&<>{!c.auto&&<div className="budget-bar" aria-label="Budget used"><i style={{width:Math.min(100,spend/total*100)+'%'}}/></div>}
+      <div className="analytics-values"><span>{money(spend,c.currency)} spent</span>{c.auto&&spend>0&&<span><strong>{reachRate(c).toFixed(0)}</strong> people reached per {c.currency==='INR'?'₹':c.currency}</span>}
+        {Object.entries(c.metrics).filter(([,v])=>typeof v==='number').map(([k,v])=><span key={k}>{(v as number).toLocaleString()} {k}</span>)}</div></>}
     {c.error&&<p className={c.status==='failed'?'error':'warning-text'}>{c.error}</p>}
     {editable&&<details className="campaign-edit" open={c.status==='awaiting_approval'}><summary>Ad copy, audience and budget</summary><div className="form-grid">
       {google?<><label className="full">Headlines (one per line, 3–15, max 30 characters)<textarea rows={6} value={edit.headlines} onChange={set('headlines')}/></label>
@@ -272,14 +313,14 @@ function CampaignCard({c,snap,owner,after}:{c:Campaign;snap:Snapshot;owner:boole
         <label>Ages<span className="inline-pair"><input type="number" min={18} max={65} value={edit.age_min} onChange={set('age_min')}/><input type="number" min={18} max={65} value={edit.age_max} onChange={set('age_max')}/></span></label></>}
       <label>Countries<input value={edit.countries} onChange={set('countries')}/></label>
       <label>Landing page<input type="url" value={edit.link} onChange={set('link')}/></label>
-      <label>Daily budget<input type="number" min={1} step="any" value={edit.daily} onChange={set('daily')}/></label>
-      <label>Days<input type="number" min={1} max={90} value={edit.days} onChange={set('days')}/></label>
+      {!c.auto&&<><label>Daily budget<input type="number" min={1} step="any" value={edit.daily} onChange={set('daily')}/></label>
+      <label>Days<input type="number" min={1} max={90} value={edit.days} onChange={set('days')}/></label></>}
       <label>Start<input type="datetime-local" value={edit.start} onChange={set('start')}/></label>
     </div><button className="button" disabled={busy} onClick={()=>void run(save,'Changes saved. Approve again to launch.')}>Save changes</button></details>}
     <Feedback error={error} success={success}/>
     <div className="actions">
       {c.status==='awaiting_approval'&&owner&&<button className="primary" disabled={busy} onClick={()=>void run(()=>act('approve'),c.sandbox?'Approved. It launches in the sandbox shortly.':'Approved. It launches shortly.')}>
-        <CheckCircle2 size={15}/> Approve & launch ({money(total,c.currency)} max)</button>}
+        <CheckCircle2 size={15}/> {c.auto?'Approve & launch (within your monthly cap)':`Approve & launch (${money(total,c.currency)} max)`}</button>}
       {c.status==='awaiting_approval'&&<button className="button" disabled={busy} onClick={()=>void run(()=>act('reject'),'Campaign rejected.')}><Ban size={15}/> Reject</button>}
       {c.status==='active'&&owner&&<button className="button" disabled={busy} onClick={()=>void run(()=>act('pause'),'Campaign paused.')}><Pause size={15}/> Pause</button>}
       {c.status==='paused'&&owner&&<button className="button" disabled={busy} onClick={()=>void run(()=>act('resume'),'Campaign resumed.')}><Play size={15}/> Resume</button>}
