@@ -40,7 +40,7 @@ jobs:
       - run: npm --prefix frontend ci
       # Posters and reports are drawn by headless Chromium through Playwright.
       - run: npx --prefix frontend playwright install --with-deps chromium
-      - run: python -m unittest backend.tests.test_platform backend.tests.test_growth backend.tests.test_models backend.tests.test_admin backend.tests.test_features backend.tests.test_pipeline backend.tests.test_guardrails backend.tests.test_auto_budget
+      - run: python -m unittest backend.tests.test_platform backend.tests.test_growth backend.tests.test_models backend.tests.test_admin backend.tests.test_features backend.tests.test_pipeline backend.tests.test_guardrails backend.tests.test_auto_budget backend.tests.test_meta_analytics
         env:
           POSTROOM_BROWSER_CHANNEL: chromium
 

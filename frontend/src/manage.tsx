@@ -1,6 +1,6 @@
 import {ArrowLeft, ArrowRight, Check, ChevronRight, CircleAlert, Download, ExternalLink, ImagePlus, Images, Layers, Mail, MessageCircle, Phone, RefreshCw, ShieldCheck, Trash2, Upload, WandSparkles} from 'lucide-react';
 import {useEffect,useState,type FormEvent,type ReactNode} from 'react';
-import {allPlatforms,api,blankProfile,captionLimit,creativeDirections,dateInput,errorMessage,maxImages,media,platformName,posterSize,problems,root,timeLabel,zonedISO,type AISettings,type Account,type Business,type CreativeDirection,type Post,type Profile,type Snapshot,type User,canManage,packName,packSections,sectionName,type Section,type Support} from './data';
+import {allPlatforms,api,blankProfile,captionLimit,creativeDirections,dateInput,errorMessage,maxImages,media,platformName,posterSize,problems,root,timeLabel,zonedISO,type AISettings,type Account,type Business,type CreativeDirection,type Post,type Profile,type Snapshot,type User,canManage,packName,packSections,sectionName,type Section,type Support,type AnalyticsOverview,hourLabel,metricName} from './data';
 import {CopyLink} from './common';
 import {APP_NAME,Checks,Empty,PageTitle,PlatformLabel,StatusPill} from './common';
 import {RejectReason,isLate} from './overview';
@@ -414,10 +414,13 @@ export function Analytics({snap}:{snap:Snapshot}) {
   type Row={id:number;topic:string;platform:keyof typeof platformName;published_at:string;values:Record<string,number>|null;collected_at:string|null};
   const [rows,setRows]=useState<Row[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState<number|null>(null);
   const path=root(snap.business.id)+'/analytics';
+  const [overview,setOverview]=useState<AnalyticsOverview|null>(null);
   useEffect(()=>{let current=true;api<Row[]>(path).then(r=>{if(current)setRows(r);}).catch(e=>{if(current)setError(errorMessage(e));});
+    api<AnalyticsOverview>(path+'/overview').then(o=>{if(current)setOverview(o);}).catch(()=>{});
     return()=>{current=false;};},[path]);
+  // Averages such as watch time and skip rate don't add up across posts.
   const stats=rows.reduce<Record<string,number>>((all,row)=>{
-    Object.entries(row.values??{}).forEach(([key,value])=>{if(typeof value==='number')all[key]=(all[key]??0)+value;});return all;
+    Object.entries(row.values??{}).forEach(([key,value])=>{if(typeof value==='number'&&!['avg_watch_seconds','skip_rate'].includes(key))all[key]=(all[key]??0)+value;});return all;
   },{});
   const months=Array.from({length:6},(_,i)=>{const d=new Date();d.setDate(1);d.setMonth(d.getMonth()-i);return d.toISOString().slice(0,7);});
   const [month,setMonth]=useState(months[1]);
@@ -427,15 +430,39 @@ export function Analytics({snap}:{snap:Snapshot}) {
       <a className="button" href={root(snap.business.id)+'/report?month='+month} download><Download size={16}/> Monthly report (PDF)</a></div>}/>
     <Feedback error={error}/>
     <div className="metrics">{Object.entries({Published:snap.counts.published??0,...stats}).map(([key,value])=>
-      <div className="metric compact-metric" key={key}><strong>{value.toLocaleString()}</strong><span className="metric-label capitalize">{key}</span></div>)}</div>
+      <div className="metric compact-metric" key={key}><strong>{value.toLocaleString()}</strong><span className="metric-label capitalize">{metricName(key)}</span></div>)}</div>
+    {overview&&<MetaOverview data={overview}/>}
     <div className="panel">{rows.length?<><div className="panel-head"><h2>Published posts</h2></div>
       {rows.map(row=><div className="analytics-row" key={row.id}><PlatformLabel platform={row.platform}/><div><strong>{row.topic}</strong>
         <small>{timeLabel(row.published_at,snap.business.timezone)}</small></div><div className="analytics-values">
-          {Object.entries(row.values??{}).filter(([,value])=>typeof value==='number').map(([key,value])=><span key={key}>{value.toLocaleString()} {key}</span>)}
+          {Object.entries(row.values??{}).filter(([,value])=>typeof value==='number').map(([key,value])=><span key={key}>{value.toLocaleString()} {metricName(key)}</span>)}
           {!Object.keys(row.values??{}).length&&<small>Metrics unavailable</small>}</div>
         <button className="button small" disabled={busy!==null} onClick={async()=>{setBusy(row.id);setError('');try{await api(path+'/'+row.id,'POST');setRows(await api(path));}
           catch(e){setError(errorMessage(e));}finally{setBusy(null);}}}><RefreshCw size={14}/> Refresh</button></div>)}</>
       : <Empty title="No published posts yet" body="Once a post is published, available engagement metrics will appear here."/>}</div></>;
+}
+
+const HOURS_SOURCE={followers:'when your Instagram followers are most often online',past_posts:'when your best posts went out',
+  default:'the usual times, until Meta reports when your followers are online'};
+
+/** Account numbers, the followers' demographics and posting times, from Meta. */
+function MetaOverview({data}:{data:AnalyticsOverview}) {
+  const missing=data.accounts.filter(a=>!a.insights);
+  const groups=([['age','Ages'],['gender','Gender'],['city','Cities'],['country','Countries']] as const).filter(([key])=>data.audience[key]?.length);
+  const genderName=(label:string)=>({F:'Women',M:'Men',U:'Not given'} as Record<string,string>)[label]??label;
+  return <>
+    {missing.length>0&&<p className="warning-text section-gap">Reconnect {missing.map(a=>a.label).join(', ')} in Social accounts so Meta shares reach, saves, shares and who your followers are.</p>}
+    {data.accounts.some(a=>a.history.length)&&<div className="metrics section-gap">{data.accounts.filter(a=>a.history.length).map(a=>{
+      const known=a.history.filter(h=>typeof h.followers==='number'), last=known[known.length-1], change=last&&known.length>1?last.followers-known[0].followers:0;
+      const latest=a.history[a.history.length-1];
+      return <div className="metric compact-metric" key={a.id}><strong>{last?last.followers.toLocaleString():'—'}</strong>
+        <span className="metric-label">{a.label} followers{change?` (${change>0?'+':''}${change.toLocaleString()} since ${new Date(known[0].day).toLocaleDateString('en-GB',{day:'numeric',month:'short'})})`:''}</span>
+        {typeof latest.reach==='number'&&<small className="muted block">{latest.reach.toLocaleString()} reached on {new Date(latest.day).toLocaleDateString('en-GB',{day:'numeric',month:'short'})}</small>}</div>;})}</div>}
+    {groups.length>0&&<div className="panel padded section-gap"><h2>Who follows you</h2><p className="muted">From Meta, for accounts with at least 100 followers. New posts and ads are written for this audience.</p>
+      <div className="audience-grid">{groups.map(([key,title])=><div key={key}><strong>{title}</strong>{data.audience[key].map(([label,pct])=>
+        <div className="audience-row" key={label}><span>{key==='gender'?genderName(label):label.split(',')[0]}</span><div className="budget-bar"><i style={{width:pct+'%'}}/></div><small>{pct}%</small></div>)}</div>)}</div></div>}
+    <p className="muted section-gap">New posts are scheduled at {data.best_hours.map(hourLabel).join(', ')}: {HOURS_SOURCE[data.hours_source]}.</p>
+  </>;
 }
 
 export function FormShell({children}:{children:ReactNode}) {return <div className="reading-width">{children}</div>;}

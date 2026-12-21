@@ -389,6 +389,143 @@ def sync_metrics(business_id):
                          (business_id, row["post_id"], Jsonb(values)))
 
 
+# ---------- account analytics from Meta ----------
+
+AGE_ORDER = ["13-17", "18-24", "25-34", "35-44", "45-54", "55-64", "65+"]
+GENDER_NAMES = {"F": "women", "M": "men", "U": "unspecified"}
+DEFAULT_HOURS = (11, 13, 15, 17, 19)
+POSTING_WINDOW = range(8, 22)  # local hours a post may be scheduled in
+
+
+def sync_account_stats(business_id, timezone):
+    """Save today's snapshot of every connected Facebook Page and Instagram account. Meta keeps account
+    data for about 90 days; these rows keep the history for monthly and yearly comparisons."""
+    with core.db() as conn:
+        accounts = conn.execute(
+            """SELECT * FROM accounts WHERE business_id=%s AND status='connected' AND platform IN ('facebook','instagram')""",
+            (business_id,)).fetchall()
+    day = core.utcnow().astimezone(ZoneInfo(timezone)).date()
+    saved = 0
+    for account in accounts:
+        try:
+            token, _ = social.refreshed(account)
+            found = social.account_stats(account, token)
+        except (social.SocialError, KeyError, TypeError, ValueError) as exc:
+            log.info("Account analytics for %s skipped: %s", account["id"], exc)
+            continue
+        with core.db() as conn:
+            conn.execute(
+                """INSERT INTO account_stats(business_id,account_id,day,stats,audience,online) VALUES (%s,%s,%s,%s,%s,%s)
+                   ON CONFLICT(account_id,day) DO UPDATE SET stats=excluded.stats,
+                     audience=CASE WHEN excluded.audience='{}' THEN account_stats.audience ELSE excluded.audience END,
+                     online=CASE WHEN excluded.online='{}' THEN account_stats.online ELSE excluded.online END,
+                     collected_at=now()""",
+                (business_id, account["id"], day, Jsonb(found["stats"]), Jsonb(found["audience"]), Jsonb(found["online"])))
+        saved += 1
+    return saved
+
+
+def audience(conn, business_id):
+    """The latest follower demographics, summed over the client's Instagram accounts (Meta gives them only
+    for accounts with 100+ followers). Empty when Meta hasn't reported any."""
+    rows = conn.execute(
+        """SELECT DISTINCT ON (s.account_id) s.audience FROM account_stats s
+           WHERE s.business_id=%s AND s.audience<>'{}' AND s.day > current_date - 45
+           ORDER BY s.account_id,s.day DESC""", (business_id,)).fetchall()
+    merged = {}
+    for row in rows:
+        for dimension, values in row["audience"].items():
+            target = merged.setdefault(dimension, {})
+            for key, count in values.items():
+                target[key] = target.get(key, 0) + count
+    return merged
+
+
+def shares(values, limit=None):
+    """[(label, percent)] largest first."""
+    total = sum(values.values())
+    if not total:
+        return []
+    ranked = sorted(values.items(), key=lambda pair: -pair[1])[:limit]
+    return [(label, round(count * 100 / total)) for label, count in ranked]
+
+
+def audience_text(found):
+    """One plain sentence for the AI writer, e.g. "58% women; ages 25-34 (41%), 35-44 (22%); top cities: Chennai"."""
+    parts = []
+    gender = [(GENDER_NAMES.get(label, label), pct) for label, pct in shares(found.get("gender", {})) if label != "U"]
+    if gender:
+        parts.append(f"{gender[0][1]}% {gender[0][0]}")
+    ages = shares(found.get("age", {}), 2)
+    if ages:
+        parts.append("ages " + ", ".join(f"{label} ({pct}%)" for label, pct in ages))
+    cities = shares(found.get("city", {}), 3)
+    if cities:
+        parts.append("top cities: " + ", ".join(label.split(",")[0] for label, _ in cities))
+    return "Followers: " + "; ".join(parts) + "." if parts else ""
+
+
+def with_audience(conn, business_id, profile):
+    """The business profile plus who actually follows the account, when Meta reports it."""
+    text = audience_text(audience(conn, business_id))
+    return profile | {"audience_from_meta": text} if text else profile
+
+
+def targeting_hint(found):
+    """Default ad targeting from the followers: the narrowest age range holding about 70% of them and the
+    countries with at least 10%. None when Meta hasn't reported an audience."""
+    ages = {label: count for label, count in found.get("age", {}).items() if label in AGE_ORDER and label != "13-17"}
+    total = sum(ages.values())
+    if not total:
+        return None
+    ordered = [label for label in AGE_ORDER if label in ages]
+    best = (0, len(ordered) - 1)
+    for start in range(len(ordered)):
+        held = 0
+        for end in range(start, len(ordered)):
+            held += ages[ordered[end]]
+            if held >= total * .7:
+                if end - start < best[1] - best[0]:
+                    best = (start, end)
+                break
+    low, high = ordered[best[0]], ordered[best[1]]
+    countries = [label for label, pct in shares(found.get("country", {})) if pct >= 10]
+    return {"age_min": max(18, int(low.split("-")[0].rstrip("+"))),
+            "age_max": 65 if high.endswith("+") else min(65, int(high.split("-")[1])),
+            "countries": countries or ["IN"],
+            "summary": audience_text(found)}
+
+
+def best_hours(conn, business_id, timezone):
+    """Hours (local, best first) to schedule posts at, and where they came from:
+    'followers' (when Meta says the followers are online), 'past_posts' (hours of the client's best posts)
+    or 'default'."""
+    zone = ZoneInfo(timezone)
+    row = conn.execute(
+        """SELECT online FROM account_stats WHERE business_id=%s AND online<>'{}' AND day > current_date - 30
+           ORDER BY day DESC LIMIT 1""", (business_id,)).fetchone()
+    if row:
+        today = core.utcnow().date()
+        local = {}
+        for hour, count in row["online"].items():
+            moment = datetime(today.year, today.month, today.day, int(hour), tzinfo=ZoneInfo("UTC")).astimezone(zone)
+            local[moment.hour] = local.get(moment.hour, 0) + count
+        ranked = [hour for hour, _ in sorted(local.items(), key=lambda pair: (-pair[1], pair[0])) if hour in POSTING_WINDOW]
+        if ranked:
+            return ranked[:3], "followers"
+    ranked = performance(conn, business_id, mature_only=True)
+    if len(ranked) >= 8:
+        by_hour = {}
+        for item in ranked:
+            if item["published_at"]:
+                by_hour.setdefault(item["published_at"].astimezone(zone).hour, []).append(item["score"])
+        good = sorted(((median(scores), hour) for hour, scores in by_hour.items()
+                       if len(scores) >= 2 and median(scores) >= 1 and hour in POSTING_WINDOW), reverse=True)
+        if good:
+            return [hour for _, hour in good[:3]], "past_posts"
+    return list(DEFAULT_HOURS[:3]), "default"
+
+
 def performance(conn, business_id, mature_only=False):
     """Published posts with metrics, scored as engagement relative to that platform's typical post.
 
@@ -407,17 +544,27 @@ def performance(conn, business_id, mature_only=False):
     scored = []
     for row in rows:
         values = row["values"] or {}
+        number = lambda key: int(values.get(key, 0) or 0)
         likes = int(values.get("likes", values.get("reactions", 0)) or 0)
-        comments = int(values.get("comments", 0) or 0)
-        shares = int(values.get("shares", 0) or 0)
-        engagement = likes + 2 * comments + 3 * shares + 2 * row["positive"] - 3 * row["negative"]
-        scored.append(row | {"likes": likes, "comments": comments, "shares": shares, "engagement": engagement})
+        # Saves, shares and follows say more about a post than a like does, so they weigh more.
+        engagement = (likes + 2 * number("comments") + 3 * number("shares") + 3 * number("saves") + 5 * number("follows")
+                      + number("profile_visits") + 2 * row["positive"] - 3 * row["negative"])
+        reach = number("reach") or number("impressions")
+        scored.append(row | {"likes": likes, "comments": number("comments"), "shares": number("shares"),
+                             "saves": number("saves"), "follows": number("follows"), "reach": reach,
+                             "engagement": engagement})
     overall = median([item["engagement"] for item in scored]) if scored else 0
     for platform in {item["platform"] for item in scored}:
         group = [item for item in scored if item["platform"] == platform]
         base = median([item["engagement"] for item in group]) if len(group) >= 2 else overall
+        reached = [item["reach"] for item in group if item["reach"]]
+        base_reach = median(reached) if len(reached) >= 2 else 0
         for item in group:
-            item["score"] = round(item["engagement"] / max(base, 1), 2)
+            ratio = item["engagement"] / max(base, 1)
+            # Where Meta reports reach, a post is judged half on interactions and half on how many people it reached.
+            if base_reach and item["reach"]:
+                ratio = (ratio + item["reach"] / base_reach) / 2
+            item["score"] = round(ratio, 2)
     return sorted(scored, key=lambda item: (item["score"], item["engagement"]), reverse=True)
 
 
@@ -441,7 +588,8 @@ def learning_brief(conn, item, zone):
             "caption": item["caption"][:400], "headline": item["creative"].get("headline", ""),
             "visual_direction": item["creative"].get("direction", ""), "hashtags": item["hashtags"][:8],
             "published": local.strftime("%A %H:00") if local else "", "likes": item["likes"],
-            "comments": item["comments"], "positive_comments": item["positive"], "negative_comments": item["negative"],
+            "comments": item["comments"], "shares": item["shares"], "saves": item["saves"], "follows": item["follows"],
+            "reach": item["reach"], "positive_comments": item["positive"], "negative_comments": item["negative"],
             "score": item["score"], "sample_positive_comments": [q["message"][:200] for q in quotes]}
 
 
@@ -487,14 +635,16 @@ def learn(business_id, actor=None):
     types = type_stats(ranked)
     result = engine(ai_cfg).learn(profile, top, bottom, current, types, feedback)
     best = ranked[0]
-    evidence = {"top": [{key: item[key] for key in ("id", "topic", "platform", "score", "likes", "positive")} for item in ranked[:size]],
-                "bottom": [{key: item[key] for key in ("id", "topic", "platform", "score", "likes", "positive")} for item in ranked[-size:]],
+    reached = f"{best['reach']:,} reached, " if best["reach"] else ""
+    keys = ("id", "topic", "platform", "score", "likes", "reach", "saves", "shares", "positive")
+    evidence = {"top": [{key: item[key] for key in keys} for item in ranked[:size]],
+                "bottom": [{key: item[key] for key in keys} for item in ranked[-size:]],
                 "types": types, "feedback": feedback}
     with core.db() as conn:
         version = activate(conn, business_id, result.guidance, "learning", actor, result.summary,
                            [insight.model_dump() for insight in result.insights], evidence)
         core.notify(conn, business_id, "learning",
-                    f"Top post: “{best['topic']}” ({best['likes']} likes, {best['positive']} positive comments). "
+                    f"Top post: “{best['topic']}” ({reached}{best['likes']} likes, {best['positive']} positive comments). "
                     f"Content guidance updated: {result.summary}")
         core.audit(conn, business_id, "learning.updated", actor, version=version["id"])
         conn.execute("UPDATE growth_state SET learned_posts=%s,learned_at=now() WHERE business_id=%s",
@@ -580,6 +730,7 @@ def write_ad_copy(business_id):
             return False
         post = conn.execute("SELECT * FROM posts WHERE id=%s", (campaign["post_id"],)).fetchone()
         profile, ai_cfg, _ = brand(conn, business_id)
+        profile = with_audience(conn, business_id, profile)
     copy = dict(campaign["copy"])
     audience = dict(campaign["audience"])
     error = None
@@ -1006,6 +1157,10 @@ def business_tick(state):
             with core.db() as conn:
                 mark(conn, business_id, "metrics_synced_at")
             sync_metrics(business_id)
+        if due(state["stats_synced_at"], timedelta(hours=20)):
+            with core.db() as conn:
+                mark(conn, business_id, "stats_synced_at")
+            sync_account_stats(business_id, state["timezone"])
             warn_expiring(business_id)
         report_due(business_id, state["timezone"], state["report_month"])
         if ai_ready and cfg.learning_enabled:

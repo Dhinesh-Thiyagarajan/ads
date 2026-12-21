@@ -1,6 +1,6 @@
 import {ArrowRight, Ban, CheckCircle2, ExternalLink, FlaskConical, Lightbulb, MessageSquareReply, Pause, Play, RefreshCw, RotateCcw, Send, Trophy} from 'lucide-react';
 import {useCallback, useEffect, useState, type ReactNode} from 'react';
-import {adProviderName, api, commentCategoryName, dateInput, errorMessage, money, platformName, root, timeLabel, zonedISO,
+import {adProviderName, api, topShare, type AudienceHint, type Breakdown, commentCategoryName, dateInput, errorMessage, money, platformName, root, timeLabel, zonedISO,
   type AdAccount, type AdPool, type AdProvider, type BudgetChange, type Campaign, type CampaignStatus, type CommentCategory, type CommentStatus, type GrowthSettings,
   type GuidanceVersion, type Platform, type RankedPost, type Snapshot, type SocialComment,canManage} from './data';
 import {Empty, PageTitle, PlatformLabel} from './common';
@@ -144,7 +144,7 @@ const campaignTone: Record<CampaignStatus,[string,string]> = {
 };
 
 type AdsData={accounts:AdAccount[];campaigns:Campaign[];eligible_posts:{id:number;topic:string;platform:Platform;status:string;media_ids:number[];external_id:string|null}[];
-  pools:AdPool[];budget_changes:BudgetChange[];
+  pools:AdPool[];budget_changes:BudgetChange[];audience_hint:AudienceHint|null;
   month_spend:number|string;month_committed:number|string;settings:GrowthSettings;sandbox:boolean;providers:Record<AdProvider,boolean>};
 
 /** People reached per unit of money: how the auto budget compares ads. */
@@ -235,7 +235,10 @@ export function Ads({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<void>}) {
 
 function Promote({bid,data,done}:{bid:number;data:AdsData;done:()=>Promise<void>}) {
   const accounts=data.accounts.filter(a=>a.status==='connected');
-  const [form,setForm]=useState({post_id:0,ad_account_id:0,objective:'traffic',daily_budget:300,days:7,countries:'IN',age_min:18,age_max:65,locations:'',link:''});
+  // Targeting starts from who follows the account, when Meta reports it.
+  const hint=data.audience_hint;
+  const [form,setForm]=useState({post_id:0,ad_account_id:0,objective:'traffic',daily_budget:300,days:7,countries:hint?.countries.join(', ')??'IN',
+    age_min:hint?.age_min??18,age_max:hint?.age_max??65,locations:'',link:''});
   const {busy,error,success,run}=useAction(done);
   const account=accounts.find(a=>a.id===form.ad_account_id);
   const auto=data.settings.ads_auto_budget&&account?.provider==='meta_ads';
@@ -263,11 +266,19 @@ function Promote({bid,data,done}:{bid:number;data:AdsData;done:()=>Promise<void>
         <label>Maximum age<input type="number" min={18} max={65} value={form.age_max} onChange={e=>setForm({...form,age_max:+e.target.value})}/></label></>}
       <label className="full">Landing page (defaults to your website)<input type="url" value={form.link} onChange={e=>setForm({...form,link:e.target.value})} placeholder="https://"/></label>
     </div>
+    {hint&&<p className="muted">Ages and countries start from your followers ({hint.summary.replace(/^Followers: /,'').replace(/\.$/,'')}). Change them if this ad is for someone else.</p>}
     <p className="muted">{auto?<>This ad joins the month's auto budget and runs until the month ends. It gets more money if it reaches more people.</>
       :<>Total budget: <strong>{money(form.daily_budget*form.days,account?.currency??'INR')}</strong>.</>} You review the ad copy and approve before anything is spent.</p>
     <Feedback error={error} success={success}/>
     <button className="primary" disabled={busy}>Create ad draft</button>
   </form>;
+}
+
+/** Who an ad reached most, from Meta's breakdowns: "Reached most: ages 25-34 (41%) · female (58%) · instagram (63%)". */
+function Reached({audience}:{audience?:Breakdown}) {
+  const parts=([['age','ages '],['gender',''],['placement','on '],['region','in ']] as const)
+    .map(([key,prefix])=>{const top=topShare(audience?.[key]);return top?`${prefix}${top[0]} (${top[1]}%)`:null;}).filter(Boolean);
+  return parts.length?<p className="muted">Reached most: {parts.join(' · ')}</p>:null;
 }
 
 function CampaignCard({c,snap,owner,after}:{c:Campaign;snap:Snapshot;owner:boolean;after:()=>Promise<void>}) {
@@ -300,6 +311,7 @@ function CampaignCard({c,snap,owner,after}:{c:Campaign;snap:Snapshot;owner:boole
     {['active','paused','completed'].includes(c.status)&&<>{!c.auto&&<div className="budget-bar" aria-label="Budget used"><i style={{width:Math.min(100,spend/total*100)+'%'}}/></div>}
       <div className="analytics-values"><span>{money(spend,c.currency)} spent</span>{c.auto&&spend>0&&<span><strong>{reachRate(c).toFixed(0)}</strong> people reached per {c.currency==='INR'?'₹':c.currency}</span>}
         {Object.entries(c.metrics).filter(([,v])=>typeof v==='number').map(([k,v])=><span key={k}>{(v as number).toLocaleString()} {k}</span>)}</div></>}
+    <Reached audience={c.metrics.audience as Breakdown|undefined}/>
     {c.error&&<p className={c.status==='failed'?'error':'warning-text'}>{c.error}</p>}
     {editable&&<details className="campaign-edit" open={c.status==='awaiting_approval'}><summary>Ad copy, audience and budget</summary><div className="form-grid">
       {google?<><label className="full">Headlines (one per line, 3–15, max 30 characters)<textarea rows={6} value={edit.headlines} onChange={set('headlines')}/></label>

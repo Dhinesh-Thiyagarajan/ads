@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 
-from . import admin_api, ads, content_api, core, gpu, growth_api, media, social, totp, whatsapp, workflow
+from . import admin_api, ads, content_api, core, gpu, growth, growth_api, media, social, totp, whatsapp, workflow
 from .ai import Claude, GenerationError, engine, next_run
 from .schemas import AIConfig, Choice, Decision, LinkToken, Login, Member, Plan, PostEdit, Profile, Regenerate, Register, Sections, Settings, SetupPassword, TwoFactorCode
 
@@ -785,6 +785,27 @@ def analytics(bid: int,request: Request):
               FROM posts p LEFT JOIN metrics m ON m.post_id=p.id
               WHERE p.business_id=%s AND p.status='published' ORDER BY p.published_at DESC LIMIT 200""",(bid,)
         ).fetchall()
+
+
+@app.get("/api/businesses/{bid}/analytics/overview")
+def analytics_overview(bid: int,request: Request):
+    """Account numbers from Meta over time, the followers' demographics and the best hours to post."""
+    with core.db() as conn:
+        core.tenant(conn,request,bid,feature="analytics")
+        timezone = conn.execute("SELECT timezone FROM businesses WHERE id=%s",(bid,)).fetchone()["timezone"]
+        accounts = conn.execute(
+            """SELECT id,platform,label,scopes FROM accounts WHERE business_id=%s AND status='connected'
+               AND platform IN ('facebook','instagram') ORDER BY id""",(bid,)).fetchall()
+        history = conn.execute(
+            """SELECT account_id,day,stats FROM account_stats WHERE business_id=%s AND day > current_date - 90
+               ORDER BY day""",(bid,)).fetchall()
+        found = growth.audience(conn,bid)
+        hours,source = growth.best_hours(conn,bid,timezone)
+    return {"accounts":[{"id":a["id"],"platform":a["platform"],"label":a["label"],"insights":social.has_insights(a),
+                         "history":[{"day":h["day"].isoformat(),**h["stats"]} for h in history if h["account_id"]==a["id"]]}
+                        for a in accounts],
+            "audience":{dimension:growth.shares(values,8) for dimension,values in found.items()},
+            "audience_summary":growth.audience_text(found),"best_hours":hours,"hours_source":source}
 
 
 @app.post("/api/businesses/{bid}/analytics/{pid}")
