@@ -39,7 +39,7 @@ Nothing goes out without a person's say: a post publishes only after someone app
 | **Content calendar** | Month view of planned, approved, scheduled and published posts. Drag a post to another day to move it (the time of day stays the same). |
 | **Publishing** | Scheduled publishing to Facebook Pages, Instagram professional accounts, LinkedIn and Google Business Profile, including multi-image posts, with retries. Unclear platform responses are held for a person to check instead of being re-sent. |
 | **Comments & messages** | Pulls comments, and direct messages once Meta approves messaging, from Facebook and Instagram and sorts them into praise, doubts, registration, pricing and fees, complaints, spam and other. Praise and simple questions are answered automatically, registration, pricing and complaints are drafted for you to approve, and spam is hidden. |
-| **Ads** | Promotes approved posts on Meta (Facebook and Instagram) and Google Ads. The AI writes the ad copy; the owner approves it; spending stays inside a monthly cap and a maximum daily budget. |
+| **Ads** | Promotes approved posts on Meta (Facebook and Instagram) and Google Ads. The AI writes the ad copy; the owner approves it; spending stays inside a monthly cap and a maximum daily budget. Optional **auto budget** for Meta: ads share the month's budget, money follows reach, ads with weak reach are paused after a fair test, and the best organic posts are suggested for boosting ([docs/ads-setup.md](docs/ads-setup.md)). |
 | **Past posts** | Import the last 3, 6 or 12 months of posts and their likes, comments and shares from Facebook, Instagram and LinkedIn pages, so learning starts from real results instead of from zero. The AI sorts each post into a post type; videos and Reels are skipped. |
 | **Analytics** | Likes, shares and comments for every published post, and a monthly PDF report (posts, reach, engagement, top posts, inbox, ads, approvals and what the AI learned). |
 | **Insights and learning** | Ranks posts against the typical post on each platform, works out what makes the best ones work, and feeds that guidance back into new drafts. Refines after every 10 posts that are at least 3 days old. About one new post in five tries something different, and a post type is only used less, never dropped. Every change to the guidance can be undone. |
@@ -279,7 +279,7 @@ Admins and clients sign in on the same page but get different apps.
 ## Tests
 
 ```sh
-# Backend: 93 tests, run in a temporary PostgreSQL schema and never touching your data
+# Backend: 99 tests, run in a temporary PostgreSQL schema and never touching your data
 python -m unittest backend.tests.test_platform backend.tests.test_growth backend.tests.test_models backend.tests.test_admin backend.tests.test_features backend.tests.test_pipeline backend.tests.test_guardrails
 
 # Frontend type-check and production build

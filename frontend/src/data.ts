@@ -98,7 +98,12 @@ export type GrowthSettings = {
   auto_reply:boolean; auto_reply_categories:('doubt'|'praise')[]; min_confidence:number; max_auto_replies_per_hour:number;
   comment_sync_minutes:number; comment_window_days:number; learning_enabled:boolean; learning_every_posts:number;
   ads_monthly_cap:number; ads_max_daily_budget:number;
+  ads_auto_budget:boolean; ads_suggest:boolean; ads_test_spend:number; ads_test_days:number; ads_pause_ratio:number;
 };
+export type AdPool = {id:number; month:string; status:'pending'|'active'|'paused'|'closed'; budget:number|string; spend:number|string;
+  currency:string; error:string|null; rebalanced_at:string|null};
+export type BudgetChange = {id:number; kind:'budget'|'paused'|'suggested'|'closed'; reason:string; old_value:number|string|null;
+  new_value:number|string|null; campaign_id:number|null; created_at:string};
 export type AdProvider = 'meta_ads'|'google_ads';
 export const adProviderName: Record<AdProvider,string> = {meta_ads:'Meta Ads', google_ads:'Google Ads'};
 export type AdAccount = {id:number; provider:AdProvider; external_id:string; label:string; currency:string; sandbox:boolean;
@@ -108,7 +113,8 @@ export type Audience = {countries:string[]; age_min:number; age_max:number; loca
 export type AdCopy = {primary_text?:string; headline?:string; description?:string; link?:string; call_to_action?:string;
   headlines?:string[]; descriptions?:string[]; page_id?:string};
 export type Campaign = {
-  id:number; post_id:number; ad_account_id:number; provider:AdProvider; name:string; objective:'traffic'|'engagement'|'search';
+  id:number; post_id:number; ad_account_id:number; provider:AdProvider; name:string; objective:'traffic'|'engagement'|'search'|'reach';
+  auto:boolean; source:'owner'|'suggested'; note:string|null; pool_id:number|null;
   daily_budget:number|string; total_budget:number|string; currency:string; start_at:string; end_at:string; audience:Audience; copy:AdCopy;
   status:CampaignStatus; revision:number; spend:number|string; metrics:Record<string,number|boolean>; error:string|null; uncertain:boolean;
   topic:string; platform:Platform; media_ids:number[]; account_label:string; sandbox:boolean; launched_at:string|null; synced_at:string|null;

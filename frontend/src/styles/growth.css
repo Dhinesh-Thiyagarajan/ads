@@ -39,3 +39,8 @@ details[open]>summary{margin-bottom:12px}
 .insight-list small{display:block;color:var(--muted)}
 .version-tag{font-weight:700;color:var(--muted);min-width:34px}
 
+
+/* Auto budget: what changed and why. */
+.change-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .45rem; }
+.change-list li { line-height: 1.45; }
+.change-list small { margin-right: .35rem; }

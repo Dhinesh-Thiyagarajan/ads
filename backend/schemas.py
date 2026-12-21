@@ -326,6 +326,15 @@ class GrowthSettings(Input):
     # 0 disables paid promotion until the owner sets a cap.
     ads_monthly_cap: float = Field(default=0, ge=0, le=10_000_000)
     ads_max_daily_budget: float = Field(default=0, ge=0, le=1_000_000)
+    # Auto budget: Meta ads share the month's budget, which follows reach (growth.rebalance_pools).
+    ads_auto_budget: bool = False
+    # Suggest the best organic posts to boost each week; nothing spends until the owner approves.
+    ads_suggest: bool = True
+    # A fair test before an ad can be paused for weak reach: this much spend and this many days live.
+    ads_test_spend: float = Field(default=400, ge=50, le=1_000_000)
+    ads_test_days: int = Field(default=3, ge=1, le=14)
+    # Pause an ad that reaches fewer than this share of the best ad's people per rupee.
+    ads_pause_ratio: float = Field(default=.5, ge=.2, le=.9)
 
     @field_validator("auto_reply_categories")
     @classmethod
@@ -377,8 +386,9 @@ class AdCopyInput(Input):
 class CampaignDraft(Input):
     post_id: int
     ad_account_id: int
-    objective: Literal["traffic", "engagement", "search"] = "traffic"
-    daily_budget: float = Field(gt=0, le=1_000_000)
+    objective: Literal["traffic", "engagement", "search", "reach"] = "traffic"
+    # Ignored for ads in the auto budget, which share the month's budget.
+    daily_budget: float = Field(default=0, ge=0, le=1_000_000)
     days: int = Field(default=7, ge=1, le=90)
     start_at: datetime | None = None
     audience: Audience = Field(default_factory=Audience)
@@ -387,7 +397,7 @@ class CampaignDraft(Input):
 
 class CampaignEdit(Input):
     revision: int = Field(ge=1)
-    daily_budget: float = Field(gt=0, le=1_000_000)
+    daily_budget: float = Field(default=0, ge=0, le=1_000_000)
     days: int = Field(ge=1, le=90)
     start_at: datetime
     audience: Audience

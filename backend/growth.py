@@ -4,7 +4,7 @@ import json
 import logging
 import re
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from statistics import median
 from zoneinfo import ZoneInfo
 
@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 
 from . import ads, core, media, quality, social
 from .ai import GenerationError, engine
-from .schemas import AIConfig, GrowthSettings
+from .schemas import AIConfig, Audience, GrowthSettings
 
 log = logging.getLogger("postroom.growth")
 GROWTH_LOCK = 292233
@@ -518,19 +518,31 @@ def campaign_hash(campaign):
     return core.digest(json.dumps({key: campaign[key] for key in keys}, sort_keys=True, default=str))
 
 
-def month_bounds(timezone):
+def month_bounds(timezone, moment=None):
+    """Start and end of the calendar month containing moment (default now) in the client's timezone."""
     zone = ZoneInfo(timezone)
-    now = core.utcnow().astimezone(zone)
+    now = (moment or core.utcnow()).astimezone(zone)
     start = datetime(now.year, now.month, 1, tzinfo=zone)
     end = datetime(now.year + (now.month == 12), now.month % 12 + 1, 1, tzinfo=zone)
     return start, end
 
 
-def committed(conn, business_id, timezone, exclude=None):
-    """Budget already committed to campaigns starting this month: each campaign can spend at most its total."""
-    start, end = month_bounds(timezone)
+def auto_window(start, timezone):
+    """An ad in the auto budget runs from start to the end of that month (or all of next month when
+    less than a day of this one is left)."""
+    _, end = month_bounds(timezone, start)
+    if end - start < timedelta(days=1):
+        start = end
+        _, end = month_bounds(timezone, start)
+    return start, end
+
+
+def committed(conn, business_id, timezone, exclude=None, moment=None):
+    """Budget already committed to campaigns starting this month: each fixed campaign can spend at most its
+    total; ads in the auto budget count what they have spent (the auto budget gets whatever is left)."""
+    start, end = month_bounds(timezone, moment)
     return conn.execute(
-        """SELECT COALESCE(sum(CASE WHEN status='completed' THEN spend ELSE total_budget END),0) AS total
+        """SELECT COALESCE(sum(CASE WHEN auto OR status='completed' THEN spend ELSE total_budget END),0) AS total
            FROM ad_campaigns WHERE business_id=%s AND status = ANY(%s) AND start_at>=%s AND start_at<%s
              AND id IS DISTINCT FROM %s""", (business_id, list(LIVE), start, end, exclude)).fetchone()["total"]
 
@@ -538,6 +550,11 @@ def committed(conn, business_id, timezone, exclude=None):
 def check_caps(conn, campaign, cfg, timezone):
     if cfg.ads_monthly_cap <= 0:
         raise ValueError("Set a monthly ad budget cap on the Ads page before approving paid promotion.")
+    if campaign.get("auto"):
+        left = Decimal(str(cfg.ads_monthly_cap)) - committed(conn, campaign["business_id"], timezone, campaign["id"])
+        if left <= 0:
+            raise ValueError("Nothing is left of this month's ad budget cap.")
+        return
     if cfg.ads_max_daily_budget and Decimal(campaign["daily_budget"]) > Decimal(str(cfg.ads_max_daily_budget)):
         raise ValueError(f"The daily budget is above your limit of {cfg.ads_max_daily_budget:g}.")
     start, end = month_bounds(timezone)
@@ -616,10 +633,15 @@ def launch_ads(business_id):
         account = conn.execute("SELECT * FROM ad_accounts WHERE id=%s", (campaign["ad_account_id"],)).fetchone()
     pages = account["details"].get("pages") or []
     page_id = campaign["copy"].get("page_id") or (pages[0]["id"] if pages else None)
+    pool_id = None
     try:
         if account["status"] != "connected":
             raise ads.LaunchError("Reconnect the ad account before launching.")
-        external = ads.launch(dict(campaign, timezone=state["timezone"]), account, post, image, page_id)
+        if campaign["auto"]:
+            pool_id, external = launch_into_pool(campaign, account, post, image, page_id,
+                                                 growth_settings(state["settings"]), state["timezone"])
+        else:
+            external = ads.launch(dict(campaign, timezone=state["timezone"]), account, post, image, page_id)
     except ads.SocialError as exc:
         created = getattr(exc, "created", {})
         note = " Parts created before the failure were left paused in the ad account." if created else ""
@@ -633,8 +655,11 @@ def launch_ads(business_id):
             core.notify(conn, business_id, "ad_failed", f"Ad for “{post['topic']}” did not launch: {exc}")
         return True
     with core.db() as conn:
-        conn.execute("""UPDATE ad_campaigns SET status='active',external=%s,launched_at=now(),synced_at=now()
-                        WHERE id=%s""", (Jsonb(external), campaign["id"]))
+        conn.execute("""UPDATE ad_campaigns SET status='active',external=%s,pool_id=%s,launched_at=now(),synced_at=now()
+                        WHERE id=%s""", (Jsonb(external), pool_id, campaign["id"]))
+        if not campaign["auto"]:
+            # A fixed budget takes part of the cap: the auto budget shrinks on the next rebalance.
+            conn.execute("UPDATE ad_pools SET rebalanced_at=NULL WHERE business_id=%s AND status='active'", (business_id,))
         core.audit(conn, business_id, "ad.launched", campaign_id=campaign["id"], provider=campaign["provider"])
         core.notify(conn, business_id, "ad_live",
                     f"Ad for “{post['topic']}” is live{' in the sandbox' if account['sandbox'] else ''}.")
@@ -648,18 +673,26 @@ def sync_ads(business_id, cfg, timezone):
                       a.refresh_token,a.expires_at,a.status AS account_status,a.details
                FROM ad_campaigns c JOIN ad_accounts a ON a.id=c.ad_account_id
                WHERE c.business_id=%s AND c.status='active'""", (business_id,)).fetchall()
+    # Sandbox ads sharing a budget are simulated together, so stronger ads take a larger share.
+    simulated = {}
+    for pool_id in {row["pool_id"] for row in rows if row["auto"] and row["sandbox"] and row["pool_id"]}:
+        with core.db() as conn:
+            pool = conn.execute("SELECT * FROM ad_pools WHERE id=%s", (pool_id,)).fetchone()
+            members = conn.execute("SELECT * FROM ad_campaigns WHERE pool_id=%s", (pool_id,)).fetchall()
+        simulated |= ads.simulate_pool(pool, members)
     for row in rows:
         account = {"id": row["ad_account_id"], "provider": row["account_provider"], "sandbox": row["sandbox"],
                    "external_id": row["account_external"], "token": row["token"], "refresh_token": row["refresh_token"],
                    "expires_at": row["expires_at"], "details": row["details"]}
         try:
-            spend, metrics = ads.report(row, account)
+            spend, metrics = simulated[row["id"]] if row["id"] in simulated else ads.report(row, account)
         except ads.SocialError as exc:
             with core.db() as conn:
                 conn.execute("UPDATE ad_campaigns SET error=%s WHERE id=%s", (f"Reporting failed: {exc}", row["id"]))
             continue
         status, reason = "active", None
-        if spend >= Decimal(row["total_budget"]) * Decimal("0.995"):
+        # Ads in the auto budget have no budget of their own; the shared campaign's budget stops them.
+        if not row["auto"] and spend >= Decimal(row["total_budget"]) * Decimal("0.995"):
             status, reason = "completed", "Total budget reached."
         elif core.utcnow() >= row["end_at"]:
             status, reason = "completed", "Campaign end date reached."
@@ -674,6 +707,11 @@ def sync_ads(business_id, cfg, timezone):
                          (spend, Jsonb(metrics), status, reason, reason, row["id"]))
             if status == "completed":
                 core.notify(conn, business_id, "ad_done", f"Ad campaign #{row['id']} finished. {reason}")
+    with core.db() as conn:
+        for pool_id in {row["pool_id"] for row in rows if row["pool_id"]}:
+            conn.execute("""UPDATE ad_pools SET synced_at=now(),
+                            spend=(SELECT COALESCE(sum(spend),0) FROM ad_campaigns WHERE pool_id=%s) WHERE id=%s""",
+                         (pool_id, pool_id))
     if cfg.ads_monthly_cap > 0:
         start, end = month_bounds(timezone)
         with core.db() as conn:
@@ -685,6 +723,21 @@ def sync_ads(business_id, cfg, timezone):
 
 
 def pause_all(business_id, reason):
+    with core.db() as conn:
+        pools = conn.execute("SELECT * FROM ad_pools WHERE business_id=%s AND status='active'", (business_id,)).fetchall()
+    # The shared campaign is paused first: that stops every ad in the auto budget at once.
+    for pool in pools:
+        with core.db() as conn:
+            account = conn.execute("SELECT * FROM ad_accounts WHERE id=%s", (pool["ad_account_id"],)).fetchone()
+        try:
+            ads.pool_set_active(pool, account, False)
+        except ads.SocialError as exc:
+            with core.db() as conn:
+                conn.execute("UPDATE ad_pools SET error=%s WHERE id=%s",
+                             (f"{reason} Pausing failed: {exc}. Pause it in the ad account.", pool["id"]))
+            continue
+        with core.db() as conn:
+            conn.execute("UPDATE ad_pools SET status='paused',error=%s WHERE id=%s", (reason, pool["id"]))
     with core.db() as conn:
         rows = conn.execute(
             """SELECT c.*,a.provider AS account_provider,a.sandbox,a.external_id AS account_external,a.token,
@@ -705,6 +758,195 @@ def pause_all(business_id, reason):
     if rows:
         with core.db() as conn:
             core.notify(conn, business_id, "ad_paused", f"{len(rows)} ad campaign(s) paused. {reason}")
+
+
+# ---------- auto budget ----------
+# Meta ads in the auto budget share one campaign per client and month. Its lifetime budget is the rest of
+# the month's allowance, so Meta can never spend past the cap; Meta spreads it over the remaining days and
+# moves it between the ads by reach. The rules below are plain arithmetic, never the language model.
+
+def pool_allowance(conn, pool, cfg, timezone, now=None):
+    """Lifetime budget for a shared campaign: what it has spent plus what is left of the monthly cap after
+    fixed-budget ads, and never faster than the largest daily budget allows."""
+    now = now or core.utcnow()
+    start, end = month_bounds(timezone, datetime(pool["month"].year, pool["month"].month, 2, tzinfo=ZoneInfo(timezone)))
+    moment = max(now, start)
+    left = max(Decimal(str(cfg.ads_monthly_cap)) - committed(conn, pool["business_id"], timezone, moment=moment), Decimal(0))
+    if cfg.ads_max_daily_budget:
+        days = Decimal(max((end - moment) / timedelta(days=1), 0))
+        left = min(left, Decimal(str(cfg.ads_max_daily_budget)) * days)
+    return (Decimal(pool["spend"]) + left).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+
+
+def launch_into_pool(campaign, account, post, image, page_id, cfg, timezone):
+    """Add an approved auto-budget ad to its month's shared campaign, creating the campaign if needed.
+    Returns (pool id, external ids)."""
+    zone = ZoneInfo(timezone)
+    month = campaign["start_at"].astimezone(zone).date().replace(day=1)
+    with core.db() as conn:
+        conn.execute("""INSERT INTO ad_pools(business_id,ad_account_id,month,currency) VALUES (%s,%s,%s,%s)
+                        ON CONFLICT (business_id,ad_account_id,month) DO NOTHING""",
+                     (campaign["business_id"], account["id"], month, account["currency"]))
+        pool = conn.execute("SELECT * FROM ad_pools WHERE business_id=%s AND ad_account_id=%s AND month=%s",
+                            (campaign["business_id"], account["id"], month)).fetchone()
+        budget = pool_allowance(conn, pool, cfg, timezone)
+    if not pool["external"].get("campaign_id"):
+        created = ads.pool_create(pool, account, budget, campaign["end_at"])
+        with core.db() as conn:
+            # Saved before anything else, so a retry adds to this campaign instead of creating another.
+            pool = conn.execute("UPDATE ad_pools SET external=%s,budget=%s WHERE id=%s RETURNING *",
+                                (Jsonb(created), budget, pool["id"])).fetchone()
+            log_change(conn, campaign["business_id"], "budget", f"Auto budget for {month:%B} started: up to "
+                       f"{budget:.2f} {pool['currency']}, shared by your boosted posts by reach.", pool["id"], new=budget)
+    external = ads.pool_add(pool, campaign, account, post, image, page_id)
+    if pool["status"] != "active":
+        try:
+            ads.pool_set_active(pool, account, True)
+        except ads.SocialError as exc:
+            raise ads.LaunchError(f"The ad was added but the shared campaign did not start: {exc}", external,
+                                  uncertain=exc.uncertain) from exc
+    with core.db() as conn:
+        conn.execute("UPDATE ad_pools SET status='active',error=NULL,rebalanced_at=NULL WHERE id=%s", (pool["id"],))
+    return pool["id"], external | {"pool_campaign_id": pool["external"]["campaign_id"]}
+
+
+def reach_rate(row):
+    """People reached per unit of money spent (impressions where a platform has no reach figure)."""
+    spend = Decimal(row["spend"] or 0)
+    reached = (row["metrics"] or {}).get("reach") or (row["metrics"] or {}).get("impressions") or 0
+    return float(Decimal(reached) / spend) if spend > 0 else 0.0
+
+
+def weak_ads(members, cfg, now=None):
+    """Live ads to pause: after a fair test (enough spend and days), they reach fewer than pause_ratio of the
+    best tested ad's people per rupee. Needs two tested ads to compare and never pauses the last live ad.
+    Returns [(row, its rate, best rate)], weakest first."""
+    now = now or core.utcnow()
+    tested = [row for row in members if row["status"] in ("active", "paused", "completed")
+              and Decimal(row["spend"] or 0) >= Decimal(str(cfg.ads_test_spend))
+              and (row["launched_at"] or row["start_at"]) <= now - timedelta(days=cfg.ads_test_days)]
+    if len(tested) < 2:
+        return []
+    best = max(reach_rate(row) for row in tested)
+    weak = sorted((row for row in tested if row["status"] == "active" and reach_rate(row) < cfg.ads_pause_ratio * best),
+                  key=reach_rate)
+    live = sum(row["status"] == "active" for row in members)
+    return [(row, reach_rate(row), best) for row in weak[:max(live - 1, 0)]]
+
+
+def log_change(conn, business_id, kind, reason, pool_id=None, campaign_id=None, old=None, new=None):
+    conn.execute("""INSERT INTO ad_budget_changes(business_id,pool_id,campaign_id,kind,old_value,new_value,reason)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s)""", (business_id, pool_id, campaign_id, kind, old, new, reason))
+
+
+def rebalance_pools(business_id, cfg, timezone, now=None):
+    """Once a day per shared campaign: pause weak ads, keep its budget in step with the cap, and close it
+    when its month ends. Returns True when anything changed."""
+    now = now or core.utcnow()
+    with core.db() as conn:
+        pools = conn.execute("""SELECT * FROM ad_pools WHERE business_id=%s AND status='active'
+                                AND (rebalanced_at IS NULL OR rebalanced_at <= %s)""",
+                             (business_id, now - timedelta(hours=20))).fetchall()
+    changed = False
+    for pool in pools:
+        notes = []
+        with core.db() as conn:
+            account = conn.execute("SELECT * FROM ad_accounts WHERE id=%s", (pool["ad_account_id"],)).fetchone()
+            members = conn.execute("SELECT * FROM ad_campaigns WHERE pool_id=%s", (pool["id"],)).fetchall()
+        _, month_end = month_bounds(timezone, datetime(pool["month"].year, pool["month"].month, 2, tzinfo=ZoneInfo(timezone)))
+        if now >= month_end:
+            try:
+                ads.pool_set_active(pool, account, False)
+            except ads.SocialError as exc:
+                log.warning("Closing auto budget %s failed: %s", pool["id"], exc)
+            with core.db() as conn:
+                conn.execute("UPDATE ad_pools SET status='closed',rebalanced_at=now() WHERE id=%s", (pool["id"],))
+                log_change(conn, business_id, "closed", f"{pool['month']:%B} auto budget closed: "
+                           f"{pool['spend']:.2f} {pool['currency']} spent.", pool["id"])
+            changed = True
+            continue
+        for row, rate, best in weak_ads(members, cfg, now):
+            reason = (f"Paused: reached {rate:,.0f} people per {pool['currency']} after {Decimal(row['spend']):.0f} spent, "
+                      f"under {cfg.ads_pause_ratio:.0%} of the best ad ({best:,.0f}).")
+            try:
+                ads.set_active(row, account, False)
+            except ads.SocialError as exc:
+                log.warning("Pausing weak ad %s failed: %s", row["id"], exc)
+                continue
+            with core.db() as conn:
+                conn.execute("UPDATE ad_campaigns SET status='paused',error=%s WHERE id=%s", (reason, row["id"]))
+                log_change(conn, business_id, "paused", f"“{row['name']}” {reason[0].lower()}{reason[1:]}",
+                           pool["id"], row["id"])
+            notes.append(f"paused “{row['name']}” for weak reach")
+        with core.db() as conn:
+            budget = max(pool_allowance(conn, pool, cfg, timezone, now), Decimal(pool["spend"]))
+        old = Decimal(pool["budget"])
+        if abs(budget - old) >= max(Decimal("1"), old * Decimal("0.01")):
+            try:
+                ads.pool_budget(pool, account, budget)
+            except ads.SocialError as exc:
+                with core.db() as conn:
+                    conn.execute("UPDATE ad_pools SET error=%s WHERE id=%s", (f"Budget update failed: {exc}", pool["id"]))
+                continue
+            left = budget - Decimal(pool["spend"])
+            with core.db() as conn:
+                conn.execute("UPDATE ad_pools SET budget=%s,error=NULL WHERE id=%s", (budget, pool["id"]))
+                log_change(conn, business_id, "budget", f"Auto budget set to {budget:.2f} {pool['currency']} for "
+                           f"{pool['month']:%B}: {Decimal(pool['spend']):.2f} spent, up to {left:.2f} more.",
+                           pool["id"], old=old, new=budget)
+            notes.append(f"budget {'raised' if budget > old else 'lowered'} to {budget:.0f} {pool['currency']}")
+        with core.db() as conn:
+            conn.execute("UPDATE ad_pools SET rebalanced_at=now() WHERE id=%s", (pool["id"],))
+            if notes:
+                core.notify(conn, business_id, "ad_budget", "Auto budget: " + "; ".join(notes) + ".")
+        changed |= bool(notes)
+    return changed
+
+
+def suggest_boosts(business_id, cfg, timezone, now=None):
+    """Weekly: the best organic posts by reach that were never promoted become auto-budget ad drafts.
+    The AI then writes their ad copy; nothing spends until the owner approves."""
+    now = now or core.utcnow()
+    with core.db() as conn:
+        account = conn.execute("""SELECT * FROM ad_accounts WHERE business_id=%s AND provider='meta_ads'
+                                  AND status='connected' ORDER BY sandbox,id LIMIT 1""", (business_id,)).fetchone()
+        if not account:
+            return False
+        pending = conn.execute("""SELECT count(*) AS n FROM ad_campaigns WHERE business_id=%s AND source='suggested'
+                                  AND status IN ('generating','awaiting_approval')""", (business_id,)).fetchone()["n"]
+        rows = conn.execute(
+            """SELECT p.*,m.values FROM posts p JOIN metrics m ON m.post_id=p.id
+               WHERE p.business_id=%s AND p.status='published' AND p.deleted_at IS NULL
+                 AND p.published_at BETWEEN %s AND %s AND p.media_ids <> '{}'
+                 AND NOT EXISTS (SELECT 1 FROM ad_campaigns c WHERE c.post_id=p.id)""",
+            (business_id, now - timedelta(days=30), now - timedelta(days=2))).fetchall()
+        profile = conn.execute("SELECT details FROM profiles WHERE business_id=%s", (business_id,)).fetchone()["details"]
+    wanted = 2 - pending
+    reach = {row["id"]: int(row["values"].get("reach") or row["values"].get("impressions") or 0) for row in rows}
+    if wanted <= 0 or len(rows) < 3:
+        return False
+    picks = []
+    for platform in {row["platform"] for row in rows}:
+        group = [row for row in rows if row["platform"] == platform]
+        usual = median(reach[row["id"]] for row in rows) if len(group) < 3 else median(reach[row["id"]] for row in group)
+        picks += [(reach[row["id"]] / max(usual, 1), row, usual) for row in group if reach[row["id"]] > 0]
+    picks = sorted((item for item in picks if item[0] >= 1.2), key=lambda item: -item[0])[:wanted]
+    if not picks:
+        return False
+    with core.db() as conn:
+        for ratio, post, usual in picks:
+            start, end = auto_window(now, timezone)
+            note = (f"Suggested: reached {reach[post['id']]:,} people without ads, {ratio:.1f}× your usual post "
+                    f"({usual:,.0f}).")
+            row = conn.execute(
+                """INSERT INTO ad_campaigns(business_id,post_id,ad_account_id,provider,name,objective,daily_budget,
+                     total_budget,currency,start_at,end_at,audience,copy,auto,source,note)
+                   VALUES (%s,%s,%s,'meta_ads',%s,'reach',0,0,%s,%s,%s,%s,%s,true,'suggested',%s) RETURNING id""",
+                (business_id, post["id"], account["id"], post["topic"][:120], account["currency"], start, end,
+                 Jsonb(Audience().model_dump()), Jsonb({"link": profile.get("website", ""), "call_to_action": "LEARN_MORE"}),
+                 note)).fetchone()
+            log_change(conn, business_id, "suggested", f"“{post['topic']}” {note[0].lower()}{note[1:]}", campaign_id=row["id"])
+    return True
 
 
 def recover_interrupted():
@@ -739,6 +981,12 @@ def business_tick(state):
             with core.db() as conn:
                 mark(conn, business_id, "ads_synced_at")
             sync_ads(business_id, cfg, state["timezone"])
+        busy |= rebalance_pools(business_id, cfg, state["timezone"])
+        if (cfg.ads_auto_budget and cfg.ads_suggest and cfg.ads_monthly_cap > 0
+                and due(state["suggested_at"], timedelta(days=7))):
+            with core.db() as conn:
+                mark(conn, business_id, "suggested_at")
+            busy |= suggest_boosts(business_id, cfg, state["timezone"])
         # A webhook from Meta asks for an immediate sync instead of waiting for the next poll.
         pushed = state["sync_requested_at"] and (not state["comments_synced_at"]
                                                  or state["sync_requested_at"] > state["comments_synced_at"])
