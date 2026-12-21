@@ -21,6 +21,8 @@ GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 GOOGLE_POSTS = "https://mybusiness.googleapis.com/v4"
 # Most images per post each platform accepts through its API.
 MAX_IMAGES = {"instagram": 10, "facebook": 10, "linkedin": 20, "google_business": 1}
+# Meta's analytics permissions: post reach, saves and shares, account audience and when followers are online.
+INSIGHT_SCOPES = {"instagram": "instagram_manage_insights", "facebook": "read_insights"}
 
 
 def messaging_enabled():
@@ -63,9 +65,21 @@ def scopes(platform):
     # Comment automation reads comments and answers them as the Page or professional account.
     if platform == "instagram":
         return common + ["instagram_basic","instagram_content_publish","instagram_manage_comments"] + (
-            ["instagram_manage_messages"] if messaging_enabled() else [])
+            ["instagram_manage_messages"] if messaging_enabled() else []) + [INSIGHT_SCOPES[platform]]
     return common + ["pages_manage_posts","pages_read_user_content","pages_manage_engagement"] + (
-        ["pages_messaging"] if messaging_enabled() else [])
+        ["pages_messaging"] if messaging_enabled() else []) + [INSIGHT_SCOPES[platform]]
+
+
+def required_scopes(platform):
+    """Scopes a connection can't work without. Analytics scopes are asked for but optional: without them
+    posts still publish and the app falls back to likes and comments."""
+    return [scope for scope in scopes(platform) if scope not in INSIGHT_SCOPES.values()]
+
+
+def has_insights(account):
+    """Whether the connection was granted Meta's analytics permission (older connections weren't asked)."""
+    scope = INSIGHT_SCOPES.get(account["platform"])
+    return scope is None or scope in (account.get("scopes") or [])
 
 
 def oauth_callback(platform):
@@ -175,7 +189,7 @@ def exchange(platform, code):
     access = longer["access_token"]
     grants = json_body(call("GET",f"{GRAPH}/me/permissions",token=access))
     granted = [item["permission"] for item in grants.get("data",[]) if item["status"]=="granted"]
-    if set(scopes(platform)) - set(granted):
+    if set(required_scopes(platform)) - set(granted):
         raise SocialError("Required Meta permissions were declined or have not been granted to this app.")
     try:
         owner = str(json_body(call("GET",f"{GRAPH}/me",token=access,params={"fields":"id"})).get("id",""))
@@ -405,27 +419,88 @@ def send_message(platform, recipient_id, text, token):
     return str(result["message_id"])
 
 
+# Instagram media metrics by product type, as Meta's reference lists them (v26/v27). Meta renames and retires
+# metrics often, so a request that fails falls back to reach alone and then to the basic counts.
+IG_MEDIA_METRICS = {
+    "FEED": ["reach", "views", "saved", "shares", "total_interactions", "profile_visits", "follows"],
+    "REELS": ["reach", "views", "saved", "shares", "total_interactions", "ig_reels_avg_watch_time", "reels_skip_rate"],
+    "STORY": ["reach", "views", "shares", "replies", "profile_visits", "follows"],
+}
+# Our names for Meta's metrics, so every platform's numbers read the same.
+METRIC_LABELS = {"saved": "saves", "total_interactions": "interactions", "ig_reels_avg_watch_time": "avg_watch_seconds",
+                 "reels_skip_rate": "skip_rate", "post_total_media_view_unique": "reach", "post_media_view": "views",
+                 "page_total_media_view_unique": "reach", "page_media_view": "views"}
+
+
+def metric_value(item):
+    """The number in one insights entry, whichever of Meta's two shapes it uses."""
+    total = item.get("total_value")
+    if isinstance(total, dict) and "value" in total:
+        return total["value"]
+    values = item.get("values") or []
+    return values[-1].get("value") if values else None
+
+
+def read_metrics(url, token, metrics, **params):
+    """Insights for several metrics in one call. If Meta rejects the list (a retired or unsupported metric),
+    ask for each metric on its own so one bad name doesn't lose the rest."""
+    def fetch(names):
+        body = json_body(call("GET", url, token=token, params={"metric": ",".join(names)} | params))
+        found = {}
+        for item in body.get("data", []):
+            value = metric_value(item)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                name = item.get("name")
+                if name == "ig_reels_avg_watch_time":
+                    value = round(value / 1000, 1)  # milliseconds
+                found[METRIC_LABELS.get(name, name)] = value
+        return found
+    try:
+        return fetch(metrics)
+    except SocialError as exc:
+        if exc.expired or len(metrics) == 1:
+            raise
+    found = {}
+    for name in metrics:
+        try:
+            found |= fetch([name])
+        except SocialError as exc:
+            if exc.expired:
+                raise
+    return found
+
+
 def insights(platform, external_id, account, token):
     if platform == "google_business":
         raise SocialError("Business Profile post statistics are not available through the API.")
     target = quote(external_id,safe="")
     if platform == "instagram":
-        counts = json_body(call("GET",f"{GRAPH}/{target}",token=token,params={"fields":"like_count,comments_count"}))
+        counts = json_body(call("GET",f"{GRAPH}/{target}",token=token,params={"fields":"like_count,comments_count,media_product_type"}))
         values = {label:counts[key] for label,key in (("likes","like_count"),("comments","comments_count")) if key in counts}
+        product = counts.get("media_product_type") if counts.get("media_product_type") in IG_MEDIA_METRICS else "FEED"
+        if not has_insights(account):
+            return values
         try:
-            data = json_body(call("GET",f"{GRAPH}/{target}/insights",token=token,params={"metric":"reach"}))
-            for metric in data.get("data",[]):
-                if metric.get("name") == "reach" and metric.get("values"):
-                    values["reach"] = metric["values"][0]["value"]
+            values |= read_metrics(f"{GRAPH}/{target}/insights", token, IG_MEDIA_METRICS[product])
         except SocialError as exc:
             if exc.expired:
                 raise
         return values
     if platform == "facebook":
-        values = json_body(call("GET",f"{GRAPH}/{target}",token=token,params={
-            "fields":"reactions.limit(0).summary(true),comments.limit(0).summary(true)"}))
-        return {label:values[key]["summary"]["total_count"] for label,key in
-                (("reactions","reactions"),("comments","comments")) if "total_count" in values.get(key,{}).get("summary",{})}
+        body = json_body(call("GET",f"{GRAPH}/{target}",token=token,params={
+            "fields":"reactions.limit(0).summary(true),comments.limit(0).summary(true),shares"}))
+        values = {label:body[key]["summary"]["total_count"] for label,key in
+                  (("reactions","reactions"),("comments","comments")) if "total_count" in body.get(key,{}).get("summary",{})}
+        if isinstance(body.get("shares"), dict) and "count" in body["shares"]:
+            values["shares"] = body["shares"]["count"]
+        if has_insights(account):
+            try:
+                values |= read_metrics(f"{GRAPH}/{target}/insights", token,
+                                       ["post_total_media_view_unique", "post_media_view"], period="lifetime")
+            except SocialError as exc:
+                if exc.expired:
+                    raise
+        return values
     if not account["external_id"].startswith("urn:li:organization:"):
         raise SocialError("LinkedIn member analytics require a separate approved analytics product.")
     stats = json_body(call("GET",f"{LINKEDIN}/rest/organizationalEntityShareStatistics",token=token,linkedin=True,
@@ -434,6 +509,89 @@ def insights(platform, external_id, account, token):
     values = (stats.get("elements") or [{}])[0].get("totalShareStatistics",{})
     return {label:values[key] for label,key in (("impressions","impressionCount"),("likes","likeCount"),
                      ("comments","commentCount"),("clicks","clickCount"),("shares","shareCount")) if key in values}
+
+
+# Meta reports followers online by hour in Pacific time.
+META_HOURS_ZONE = "America/Los_Angeles"
+
+
+def breakdown(body):
+    """{"25-34": 410, ...} from a total_value insights entry with one breakdown."""
+    result = {}
+    for item in body.get("data", []):
+        for group in (item.get("total_value") or {}).get("breakdowns", []):
+            for row in group.get("results", []):
+                key = ",".join(str(value) for value in row.get("dimension_values", []))
+                if key and isinstance(row.get("value"), (int, float)):
+                    result[key] = row["value"]
+    return result
+
+
+def online_hours(body):
+    """Followers online by UTC hour, from the latest day Meta reports."""
+    from zoneinfo import ZoneInfo
+    for item in body.get("data", []):
+        for entry in reversed(item.get("values") or []):
+            hours = entry.get("value")
+            if not isinstance(hours, dict) or not hours:
+                continue
+            try:
+                day = datetime.fromisoformat(str(entry.get("end_time", "")).replace("Z", "+00:00")).date()
+            except ValueError:
+                day = core.utcnow().date()
+            zone = ZoneInfo(META_HOURS_ZONE)
+            result = {}
+            for hour, count in hours.items():
+                if str(hour).isdigit() and isinstance(count, (int, float)):
+                    moment = datetime(day.year, day.month, day.day, int(hour) % 24, tzinfo=zone)
+                    utc = str(moment.astimezone(ZoneInfo("UTC")).hour)
+                    result[utc] = result.get(utc, 0) + count
+            return result
+    return {}
+
+
+def account_stats(account, token):
+    """Today's numbers for a Facebook Page or Instagram account: {"stats", "audience", "online"}.
+
+    Takes whatever Meta returns: demographics and online hours need 100+ followers, and every metric needs
+    the analytics permission. Missing parts are left empty instead of failing the whole snapshot."""
+    platform = account["platform"]
+    target = quote(account["external_id"], safe="")
+    if platform not in {"instagram", "facebook"}:
+        raise SocialError("Account analytics are available for Facebook Pages and Instagram.")
+    result = {"stats": {}, "audience": {}, "online": {}}
+    fields = "followers_count,media_count" if platform == "instagram" else "followers_count,fan_count"
+    basic = json_body(call("GET", f"{GRAPH}/{target}", token=token, params={"fields": fields}))
+    if isinstance(basic.get("followers_count"), int):
+        result["stats"]["followers"] = basic["followers_count"]
+    if not has_insights(account):
+        return result
+
+    def optional(work):
+        try:
+            return work()
+        except SocialError as exc:
+            if exc.expired:
+                raise
+            return None
+
+    url = f"{GRAPH}/{target}/insights"
+    if platform == "facebook":
+        result["stats"] |= optional(lambda: read_metrics(
+            url, token, ["page_total_media_view_unique", "page_media_view"], period="day")) or {}
+        return result
+    result["stats"] |= optional(lambda: read_metrics(
+        url, token, ["reach", "views", "profile_views", "accounts_engaged", "total_interactions", "website_clicks"],
+        period="day", metric_type="total_value")) or {}
+    for dimension in ("age", "gender", "city", "country"):
+        found = optional(lambda: breakdown(json_body(call("GET", url, token=token, params={
+            "metric": "follower_demographics", "period": "lifetime", "metric_type": "total_value",
+            "timeframe": "this_month", "breakdown": dimension}))))
+        if found:
+            result["audience"][dimension] = found
+    result["online"] = optional(lambda: online_hours(json_body(call("GET", url, token=token, params={
+        "metric": "online_followers", "period": "lifetime"})))) or {}
+    return result
 
 
 def comments(platform, external_id, token, limit=50):

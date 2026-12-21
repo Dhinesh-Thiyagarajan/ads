@@ -41,7 +41,7 @@ Nothing goes out without a person's say: a post publishes only after someone app
 | **Comments & messages** | Pulls comments, and direct messages once Meta approves messaging, from Facebook and Instagram and sorts them into praise, doubts, registration, pricing and fees, complaints, spam and other. Praise and simple questions are answered automatically, registration, pricing and complaints are drafted for you to approve, and spam is hidden. |
 | **Ads** | Promotes approved posts on Meta (Facebook and Instagram) and Google Ads. The AI writes the ad copy; the owner approves it; spending stays inside a monthly cap and a maximum daily budget. Optional **auto budget** for Meta: ads share the month's budget, money follows reach, ads with weak reach are paused after a fair test, and the best organic posts are suggested for boosting ([docs/ads-setup.md](docs/ads-setup.md)). |
 | **Past posts** | Import the last 3, 6 or 12 months of posts and their likes, comments and shares from Facebook, Instagram and LinkedIn pages, so learning starts from real results instead of from zero. The AI sorts each post into a post type; videos and Reels are skipped. |
-| **Analytics** | Likes, shares and comments for every published post, and a monthly PDF report (posts, reach, engagement, top posts, inbox, ads, approvals and what the AI learned). |
+| **Analytics** | Meta's own numbers for every Facebook and Instagram post (reach, views, saves, shares, follows, watch time), a daily snapshot of followers and audience (age, gender, cities), posting times from when followers are online, and a monthly PDF report (posts, reach, followers, audience, engagement, top posts, inbox, ads, approvals and what the AI learned). See [docs/social-setup.md](docs/social-setup.md#reporting-and-failure-handling). |
 | **Insights and learning** | Ranks posts against the typical post on each platform, works out what makes the best ones work, and feeds that guidance back into new drafts. Refines after every 10 posts that are at least 3 days old. About one new post in five tries something different, and a post type is only used less, never dropped. Every change to the guidance can be undone. |
 | **Managed service** | One app run by you: an admin console lists every client company, their plan (Basic or Max), what needs attention, and one-time sign-in links. Clients get only their own workspace, shaped by their plan. |
 | **Teams and businesses** | Each business has owners and editors, invited with one-time links. Only owners approve ad spending; only admins change AI models and schedules. |
@@ -279,7 +279,7 @@ Admins and clients sign in on the same page but get different apps.
 ## Tests
 
 ```sh
-# Backend: 99 tests, run in a temporary PostgreSQL schema and never touching your data
+# Backend: 112 tests, run in a temporary PostgreSQL schema and never touching your data
 python -m unittest backend.tests.test_platform backend.tests.test_growth backend.tests.test_models backend.tests.test_admin backend.tests.test_features backend.tests.test_pipeline backend.tests.test_guardrails
 
 # Frontend type-check and production build

@@ -8,7 +8,7 @@ import json
 import os
 import time
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
@@ -475,7 +475,8 @@ def simulate_pool(pool, members, now=None):
         impressions = int(reach * 1.35)
         clicks = int(impressions * 0.012)
         results[row["id"]] = (spend, {"reach": reach, "impressions": impressions, "clicks": clicks,
-                                      "ctr": round(clicks / impressions * 100, 2) if impressions else 0.0, "sandbox": True})
+                                      "ctr": round(clicks / impressions * 100, 2) if impressions else 0.0, "sandbox": True,
+                                      "audience": sandbox_audience(row["id"], reach)})
     return results
 
 
@@ -514,6 +515,12 @@ def report(campaign, account):
         for label, key in (("leads", "lead"), ("link_clicks", "link_click"), ("engagements", "post_engagement")):
             if key in actions:
                 metrics[label] = int(actions[key])
+        previous = campaign.get("metrics") or {}
+        if due_breakdown(previous):
+            metrics["audience"] = meta_breakdowns(node, token) or previous.get("audience", {})
+            metrics["audience_at"] = core.utcnow().isoformat()
+        elif previous.get("audience"):
+            metrics["audience"], metrics["audience_at"] = previous["audience"], previous["audience_at"]
         return Decimal(str(row.get("spend", "0") or "0")), metrics
     rows = google_search(account["external_id"], token,
                          "SELECT metrics.cost_micros, metrics.impressions, metrics.clicks, metrics.conversions, "
@@ -523,6 +530,52 @@ def report(campaign, account):
     return spend, {"impressions": int(values.get("impressions", 0)), "clicks": int(values.get("clicks", 0)),
                    "conversions": round(float(values.get("conversions", 0)), 1),
                    "ctr": round(float(values.get("ctr", 0)) * 100, 2)}
+
+
+# Who an ad reached, by Meta's breakdown name. Refreshed every few hours: each breakdown is a separate call.
+BREAKDOWNS = {"age": "age", "gender": "gender", "placement": "publisher_platform", "region": "region"}
+BREAKDOWN_HOURS = 6
+
+
+def due_breakdown(metrics):
+    stamp = metrics.get("audience_at")
+    if not stamp:
+        return True
+    try:
+        return datetime.fromisoformat(stamp) < core.utcnow() - timedelta(hours=BREAKDOWN_HOURS)
+    except ValueError:
+        return True
+
+
+def meta_breakdowns(node, token):
+    """People reached by age, gender, placement (Facebook, Instagram...) and region. A breakdown Meta refuses
+    (some need opting in) is left out."""
+    result = {}
+    for label, name in BREAKDOWNS.items():
+        try:
+            body = request("GET", f"{GRAPH}/{node}/insights", token=token, params={
+                "fields": "reach", "breakdowns": name, "date_preset": "maximum", "limit": 100})
+        except SocialError as exc:
+            if exc.expired:
+                raise
+            continue
+        values = {str(row[name]): int(row.get("reach", 0) or 0) for row in body.get("data", []) if row.get(name) is not None}
+        if values:
+            result[label] = dict(sorted(values.items(), key=lambda pair: -pair[1])[:10])
+    return result
+
+
+def sandbox_audience(campaign_id, reach):
+    """Sandbox only: a believable split of an ad's reach, fixed per ad."""
+    seed = int(core.digest(f"audience-{campaign_id}")[:8], 16)
+    def split(labels, weights):
+        total = sum(weights)
+        return {label: int(reach * weight / total) for label, weight in zip(labels, weights) if reach}
+    young = 3 + seed % 5
+    return {"age": split(["18-24", "25-34", "35-44", "45-54", "55-64"], [young, 9, 7 + seed % 3, 4, 2]),
+            "gender": split(["female", "male"], [5 + seed % 3, 5]),
+            "placement": split(["instagram", "facebook"], [6 + seed % 4, 4]),
+            "region": split(["Tamil Nadu", "Karnataka", "Kerala"], [7, 2 + seed % 3, 1])}
 
 
 def simulate(campaign):
@@ -538,8 +591,11 @@ def simulate(campaign):
     spend = min(spend, Decimal(campaign["total_budget"])).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
     impressions = int(spend * 140)
     clicks = int(impressions * 0.021)
-    return spend, {"impressions": impressions, "reach": int(impressions * .72), "clicks": clicks,
-                   "ctr": round(clicks / impressions * 100, 2) if impressions else 0.0, "sandbox": True}
+    metrics = {"impressions": impressions, "reach": int(impressions * .72), "clicks": clicks,
+               "ctr": round(clicks / impressions * 100, 2) if impressions else 0.0, "sandbox": True}
+    if campaign.get("provider") == "meta_ads":
+        metrics["audience"] = sandbox_audience(campaign["id"], metrics["reach"])
+    return spend, metrics
 
 
 def core_json(value):

@@ -60,6 +60,8 @@ def load_brand(conn, business_id):
     ).fetchone()
     if not brand:
         raise GenerationError("Complete the business profile before generating.")
+    # Who actually follows the account, from Meta's demographics, so drafts are written for them.
+    brand["details"] = growth.with_audience(conn, business_id, brand["details"])
     return brand
 
 
@@ -236,7 +238,9 @@ def plan(job, brand, model):
     copies = parallel(lambda item: (item[1], item[2], *checked_draft(
         model, brand["details"], item[1].model_dump(), item[2], guidance="" if item[1].topic in experiments else guidance,
         carousel=carousel(item[0], item[2]), examples=examples)), work)
-    dates = slots(len(copies),job["days"],brand["timezone"],{x["scheduled_at"] for x in occupied})
+    with core.db() as conn:
+        hours, _ = growth.best_hours(conn, business_id, brand["timezone"])
+    dates = slots(len(copies),job["days"],brand["timezone"],{x["scheduled_at"] for x in occupied},hours=hours)
     with core.db() as conn:
         conn.execute("UPDATE profiles SET strategy=%s WHERE business_id=%s",
                      (Jsonb(ideas.model_dump(exclude={"ideas"}) | {"model":cfg.model}),business_id))

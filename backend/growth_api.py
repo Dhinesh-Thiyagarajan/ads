@@ -90,6 +90,7 @@ def list_ads(bid: int, request: Request):
                                   WHERE business_id=%s ORDER BY id DESC LIMIT 30""", (bid,)).fetchall()
         return {"accounts": safe_ad_accounts(conn, bid), "campaigns": campaigns, "eligible_posts": eligible,
                 "pools": pools, "budget_changes": changes,
+                "audience_hint": growth.targeting_hint(growth.audience(conn, bid)),
                 "month_spend": spent, "month_committed": growth.committed(conn, bid, business["timezone"]),
                 "settings": settings_for(conn, bid).model_dump(), "sandbox": ads.sandbox_enabled(),
                 "providers": {p: ads.configured(p) for p in ads.PROVIDERS}}

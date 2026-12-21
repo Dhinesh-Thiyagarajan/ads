@@ -536,20 +536,26 @@ def next_run(config, zone_name, now=None):
             return candidate.astimezone(timezone.utc)
 
 
-def slots(count: int, days: int, zone_name: str, existing: set, now=None):
+SLOT_HOURS = (11, 13, 15, 17, 19)
+
+
+def slots(count: int, days: int, zone_name: str, existing: set, now=None, hours=None):
+    """Posting times spread over the period. `hours` are preferred local hours, best first (for example when
+    the followers are online); the default hours fill in when they are taken."""
     zone = ZoneInfo(zone_name)
     today: date = (now or utcnow()).astimezone(zone).date()
+    preferred = list(dict.fromkeys([*(hours or []), *SLOT_HOURS]))
     used = set(existing)
     for index in range(count):
-        offset = index * days // count
-        local = datetime.combine(today + timedelta(days=1+offset),time(11),tzinfo=zone)
-        while local.astimezone(timezone.utc) in used:
-            local += timedelta(hours=2)
-            if local.hour > 19 or local.hour < 11:
-                local = datetime.combine(local.date() + timedelta(days=1),time(11),tzinfo=zone)
-        planned = local.astimezone(timezone.utc)
-        used.add(planned)
-        yield planned
+        day = today + timedelta(days=1 + index * days // count)
+        while True:
+            free = [moment for moment in (datetime.combine(day, time(hour), tzinfo=zone).astimezone(timezone.utc)
+                                          for hour in preferred) if moment not in used]
+            if free:
+                break
+            day += timedelta(days=1)
+        used.add(free[0])
+        yield free[0]
 
 
 def fingerprint(text):

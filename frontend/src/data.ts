@@ -116,7 +116,7 @@ export type Campaign = {
   id:number; post_id:number; ad_account_id:number; provider:AdProvider; name:string; objective:'traffic'|'engagement'|'search'|'reach';
   auto:boolean; source:'owner'|'suggested'; note:string|null; pool_id:number|null;
   daily_budget:number|string; total_budget:number|string; currency:string; start_at:string; end_at:string; audience:Audience; copy:AdCopy;
-  status:CampaignStatus; revision:number; spend:number|string; metrics:Record<string,number|boolean>; error:string|null; uncertain:boolean;
+  status:CampaignStatus; revision:number; spend:number|string; metrics:Record<string,number|boolean|string|Record<string,Record<string,number>>>; error:string|null; uncertain:boolean;
   topic:string; platform:Platform; media_ids:number[]; account_label:string; sandbox:boolean; launched_at:string|null; synced_at:string|null;
 };
 export type CommentCategory = 'doubt'|'registration'|'pricing'|'complaint'|'praise'|'spam'|'other';
@@ -191,3 +191,22 @@ export function zonedISO(value:string,timezone:string) {
   }
   throw new Error('That local time is skipped by a timezone change. Choose a different time.');
 }
+
+/** Who saw it, from Meta: {"age": {"25-34": 410}, "gender": {...}, "placement": {...}, "region": {...}}. */
+export type Breakdown = Record<string,Record<string,number>>;
+export type AudienceHint = {age_min:number; age_max:number; countries:string[]; summary:string};
+export type AnalyticsOverview = {
+  accounts:{id:number; platform:Platform; label:string; insights:boolean; history:({day:string}&Record<string,number>)[]}[];
+  audience:Record<string,[string,number][]>; audience_summary:string; best_hours:number[]; hours_source:'followers'|'past_posts'|'default'};
+
+/** "25-34 (41%)" style: the largest group of a breakdown and its share. */
+export function topShare(values:Record<string,number>|undefined):[string,number]|null {
+  const entries=Object.entries(values??{});const total=entries.reduce((sum,[,v])=>sum+v,0);
+  if(!total)return null;const [label,count]=entries.sort((a,b)=>b[1]-a[1])[0];return [label,Math.round(count*100/total)];
+}
+
+/** "6 pm" for a local hour. */
+export const hourLabel=(hour:number)=>`${hour%12||12} ${hour<12?'am':'pm'}`;
+
+/** Readable metric names: "profile_visits" → "profile visits", "avg_watch_seconds" → "avg watch (s)". */
+export const metricName=(key:string)=>key==='avg_watch_seconds'?'avg watch (s)':key==='skip_rate'?'skip rate %':key.replace(/_/g,' ');
