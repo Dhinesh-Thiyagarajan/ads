@@ -66,7 +66,8 @@ def check(profile, platform, caption, hashtags, creative=None):
     verified = str(profile.get("verified_claims", "")).lower()
     text = " ".join(filter(None, (caption, creative.get("headline", ""), creative.get("supporting_text", ""),
                                   creative.get("call_to_action", ""), " ".join(slide.get("headline", "") + " " + slide.get("text", "")
-                                                                               for slide in creative.get("slides") or []))))
+                                                                               for slide in creative.get("slides") or []),
+                                  " ".join(note["text"] for note in (((creative.get("design") or {}).get("style") or {}).get("texts") or [])))))
     add = lambda level, message: issues.append({"level": level, "message": message})
     for match in found(GUARANTEE, text):
         add("problem", f"Promises “{match}”. Indian advertising rules don't allow guaranteed results, ranks, selections or jobs.")

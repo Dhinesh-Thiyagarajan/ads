@@ -15,6 +15,8 @@ CreativeDirection = Literal[
     "illustrated", "split", "editorial", "photographic", "coaching",
     "technology", "collage", "corporate", "infographic",
 ]
+# An image theme's key (backend/themes.py), or "auto" for no theme. The server checks that it exists.
+ThemeKey = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{2,40}$")]
 
 
 
@@ -200,6 +202,8 @@ class SetupPassword(LinkToken):
 class Plan(Input):
     days: int = Field(default=7, ge=1, le=31)
     count: int = Field(default=5, ge=1, le=14)
+    # Art style for this plan's images. None: the brand kit's default theme.
+    theme: ThemeKey | None = None
 
 
 class PostEdit(Input):
@@ -246,6 +250,8 @@ class Decision(Revision):
 class Regenerate(Revision):
     # What to change, in the client's words ("make it shorter", "mention the weekend batch").
     instructions: str = Field(default="", max_length=500)
+    # A new image theme for this post ("auto" for none). None keeps the post's theme.
+    theme: ThemeKey | None = None
 
 
 class ImportRequest(BaseModel):
@@ -255,6 +261,106 @@ class ImportRequest(BaseModel):
 
 class Reschedule(Revision):
     scheduled_at: datetime
+
+
+HexColor = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
+
+
+# Fonts of the poster editor. Mirrors fontChoices in frontend/posters/poster.mjs.
+PosterFont = Literal["arial", "verdana", "trebuchet", "georgia", "times", "courier", "impact", "inter", "roboto", "open-sans",
+                     "montserrat", "poppins", "lato", "raleway", "nunito", "oswald", "bebas-neue", "playfair-display",
+                     "merriweather", "lora", "dancing-script", "pacifico", "noto-sans", "noto-serif", "anek", "baloo"]
+
+
+class PosterElement(Input):
+    """How one part of a poster differs from its layout. x and y move it, in % of the poster's width and height."""
+    x: float = Field(default=0, ge=-100, le=100)
+    y: float = Field(default=0, ge=-100, le=100)
+    size: float = Field(default=1, ge=.3, le=4)
+    width: float | None = Field(default=None, ge=15, le=100)
+    color: HexColor | None = None
+    fill: HexColor | None = None
+    font: PosterFont | None = None
+    shadow: bool = False  # behind the text, to read it on a photo
+    locked: bool = False  # the editor doesn't let it be moved by accident
+    # The main picture inside its frame: how far it is zoomed in, and which point (in %) stays in view.
+    zoom: float | None = Field(default=None, ge=1, le=4)
+    focus_x: float | None = Field(default=None, ge=0, le=100)
+    focus_y: float | None = Field(default=None, ge=0, le=100)
+
+
+class PosterExtra(Input):
+    """Something added to a poster. x and y move it from the middle, in % of the poster's width and height."""
+    x: float = Field(default=0, ge=-100, le=100)
+    y: float = Field(default=0, ge=-100, le=100)
+    size: float = Field(default=1, ge=.3, le=4)
+    rotate: float = Field(default=0, ge=-180, le=180)
+    behind: bool = False  # behind the text, instead of in front of everything
+    layer: int = Field(default=0, ge=0, le=30)  # higher ones cover lower ones
+    locked: bool = False
+    # The images of a carousel it is on, from 0. None: all of them.
+    pages: list[Annotated[int, Field(ge=0, le=19)]] | None = Field(default=None, min_length=1, max_length=20)
+
+
+class PosterImage(PosterExtra):
+    media_id: int = Field(ge=1)
+    round: float = Field(default=0, ge=0, le=50)
+
+
+class PosterText(PosterExtra):
+    text: str = Field(min_length=1, max_length=160)
+    shape: Literal["plain", "pill", "box", "circle", "burst"] = "plain"
+    width: float | None = Field(default=None, ge=5, le=100)
+    color: HexColor | None = None
+    fill: HexColor | None = None
+    font: PosterFont | None = None
+    shadow: bool = False
+
+
+class PosterDesign(Input):
+    # Parts taken off the poster. "mark" is the logo picture, "art" the main picture and "panel" the coloured banner.
+    hidden: list[Literal["mark", "name", "headline", "support", "cta", "contact", "art", "panel"]] = Field(
+        default_factory=list, max_length=8)
+    background: HexColor | None = None
+    panel: HexColor | None = None
+    font: PosterFont | None = None
+    elements: dict[Literal["logo", "headline", "support", "cta", "contact", "art", "panel"], PosterElement] = Field(default_factory=dict)
+    images: list[PosterImage] = Field(default_factory=list, max_length=8)
+    texts: list[PosterText] = Field(default_factory=list, max_length=8)
+    # What covers what, from the bottom up. "copy" is the headline and supporting text, "footer" the button and contact
+    # line. None: the layout's order, with added things in front of it or behind the text.
+    order: list[Annotated[str, Field(pattern=r"^(panel|art|copy|logo|footer|(image|text)-[0-7])$")]] | None = Field(default=None, max_length=21)
+
+
+class PosterPage(Input):
+    headline: str = Field(min_length=1, max_length=94)
+    support: str = Field(default="", max_length=240)
+
+
+class PosterEdit(Revision):
+    """Changes made in the poster editor. One page per image; the design applies to every page."""
+    pages: list[PosterPage] = Field(min_length=1, max_length=20)
+    cta: str = Field(default="", max_length=110)
+    # None keeps the business profile's name and contact line.
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    contact: str | None = Field(default=None, max_length=200)
+    design: PosterDesign = Field(default_factory=PosterDesign)
+    direction: CreativeDirection | None = None  # another layout; None keeps the current one
+    # Another main picture, or a logo for this poster only. None keeps the current picture and the brand's logo.
+    art_id: int | None = Field(default=None, ge=1)
+    logo_id: int | None = Field(default=None, ge=1)
+
+
+class PosterTemplate(Input):
+    """A poster's look, saved to use on other posts. Saving under a name that exists replaces that template."""
+    name: str = Field(min_length=1, max_length=60)
+    direction: CreativeDirection
+    logo_id: int | None = Field(default=None, ge=1)
+    design: PosterDesign
+
+
+class PosterCopy(Revision):
+    platforms: list[Platform] = Field(min_length=1, max_length=3)
 
 
 class PostRef(Revision):
@@ -297,6 +403,21 @@ class BrandKit(Input):
     artwork: Literal["ai", "library", "mixed"] = "ai"
     default_cta: str = Field(default="", max_length=60)
     show_contact: bool = True
+    # Image theme for new posts when a plan doesn't choose one; "auto" lets each design direction set the style.
+    theme: ThemeKey = "auto"
+
+
+class ImageTheme(Input):
+    """An admin-made image theme, or new prompts for a built-in one."""
+    label: str = Field(min_length=2, max_length=60)
+    description: str = Field(default="", max_length=200)
+    # Style words for the image model; they lead the artwork prompt.
+    prompt: str = Field(min_length=10, max_length=600)
+    # What to keep out of the image, added to the usual list (text, watermarks…). Ignored by Z-Image Turbo.
+    negative: str = Field(default="", max_length=400)
+    # How the text model should describe the artwork so it suits this style.
+    writer_hint: str = Field(default="", max_length=300)
+    archived: bool = False
 
 
 class MediaLabel(Input):

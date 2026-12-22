@@ -62,6 +62,8 @@ def edit(conn, row, edit, actor):
     profile = conn.execute("SELECT details FROM profiles WHERE business_id=%s",(row["business_id"],)).fetchone()
     if profile:
         creative["checks"] = quality.check(profile["details"],row["platform"],edit.caption,edit.hashtags,creative)
+    if ids != row["media_ids"]:
+        keep_version(conn,row)
     updated = conn.execute(
         """UPDATE posts SET topic=%s,caption=%s,hashtags=%s,media_ids=%s,account_id=%s,scheduled_at=%s,
            creative=%s,revision=revision+1,status='awaiting_approval',error=NULL WHERE id=%s RETURNING *""",
@@ -69,6 +71,29 @@ def edit(conn, row, edit, actor):
     ).fetchone()
     cancel_publication(conn,row["id"])
     core.audit(conn,row["business_id"],"post.edited",actor,row["id"],revision=updated["revision"])
+    return updated
+
+
+def keep_version(conn, row):
+    """Remember the poster a post has now, before it gets another. The 20 newest are kept."""
+    if not row["media_ids"]:
+        return
+    conn.execute("""INSERT INTO poster_versions(business_id,post_id,media_ids,creative) VALUES (%s,%s,%s,%s)
+                    ON CONFLICT (post_id,media_ids) DO UPDATE SET creative=excluded.creative,created_at=now()""",
+                 (row["business_id"],row["id"],row["media_ids"],Jsonb(row["creative"])))
+    conn.execute("""DELETE FROM poster_versions WHERE post_id=%s AND id NOT IN
+                    (SELECT id FROM poster_versions WHERE post_id=%s ORDER BY created_at DESC,id DESC LIMIT 20)""",(row["id"],row["id"]))
+
+
+def save_poster(conn, row, creative, media_ids, actor, action="post.poster_edited"):
+    """New poster images from the poster editor. Like any other edit, the post needs approval again."""
+    keep_version(conn,row)
+    updated = conn.execute(
+        """UPDATE posts SET media_ids=%s,creative=%s,revision=revision+1,status='awaiting_approval',error=NULL
+           WHERE id=%s RETURNING *""",(media_ids,Jsonb(creative),row["id"])
+    ).fetchone()
+    cancel_publication(conn,row["id"])
+    core.audit(conn,row["business_id"],action,actor,row["id"],revision=updated["revision"])
     return updated
 
 
@@ -135,14 +160,17 @@ def reschedule(conn, row, revision, when, actor):
     return updated
 
 
-def queue_regeneration(conn, row, mode, revision, actor, instructions=""):
+def queue_regeneration(conn, row, mode, revision, actor, instructions="", theme=None):
+    """theme: a new image theme for the post ("auto" for none); None keeps the one it has."""
     assert_revision(row,revision)
+    keep_version(conn,row)
     new_revision = revision+1
     conn.execute("UPDATE posts SET status='generating',revision=%s,error=NULL WHERE id=%s",(new_revision,row["id"]))
     cancel_publication(conn,row["id"])
-    core.audit(conn,row["business_id"],"post.regeneration_requested",actor,row["id"],mode=mode,revision=new_revision)
+    core.audit(conn,row["business_id"],"post.regeneration_requested",actor,row["id"],mode=mode,revision=new_revision,
+               **({"theme":theme} if theme else {}))
     return conn.execute(
-        """INSERT INTO generation_jobs(business_id,post_id,revision,mode,instructions)
-           VALUES (%s,%s,%s,%s,%s) RETURNING id,state""",
-        (row["business_id"],row["id"],new_revision,mode,instructions.strip())
+        """INSERT INTO generation_jobs(business_id,post_id,revision,mode,instructions,theme)
+           VALUES (%s,%s,%s,%s,%s,%s) RETURNING id,state""",
+        (row["business_id"],row["id"],new_revision,mode,instructions.strip(),theme)
     ).fetchone()

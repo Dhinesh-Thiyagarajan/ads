@@ -55,15 +55,23 @@ export type Post = {
   id:number; platform:Platform; topic:string; category:string; caption:string; hashtags:string[]; status:Status;
   scheduled_at:string|null; created_at:string; published_at:string|null; revision:number; media_ids:number[];
   account_id:number|null; creative:{headline?:string; call_to_action?:string; image_prompt?:string; image_error?:string; supporting_text?:string;
-    direction?:CreativeDirection|'auto'; slides?:{headline:string;text?:string}[]; checks?:Check[]; experiment?:boolean};
+    direction?:CreativeDirection|'auto'; theme?:string; artwork_id?:number; slides?:{headline:string;text?:string}[]; checks?:Check[]; experiment?:boolean};
   error:string|null; uncertain:boolean; history?:{action:string;actor:string|null;created_at:string}[];
 };
 /** A draft quality check: something the reviewer should look at before approving. */
 export type Check = {level:'problem'|'warning'|'info'; message:string};
 /** Drafts that break a rule (a guarantee, an unverified result, hijacked text) need a person to fix or overrule them. */
 export const problems = (post:{creative:{checks?:Check[]}}) => (post.creative.checks ?? []).filter(c=>c.level==='problem');
-export type BrandKit = {font:'sans'|'serif'|'rounded'|'condensed'; artwork:'ai'|'library'|'mixed'; default_cta:string; show_contact:boolean};
-export const defaultBrandKit: BrandKit = {font:'sans', artwork:'ai', default_cta:'', show_contact:true};
+export type BrandKit = {font:'sans'|'serif'|'rounded'|'condensed'; artwork:'ai'|'library'|'mixed'; default_cta:string; show_contact:boolean; theme:string};
+export const defaultBrandKit: BrandKit = {font:'sans', artwork:'ai', default_cta:'', show_contact:true, theme:'auto'};
+/** An image theme a client can pick: the art style of poster artwork. The prompts behind it stay on the admin side. */
+export type ThemeChoice = {key:string; label:string; description:string};
+/** An image theme as the admin sees it, with the prompts sent to the image and text models. */
+export type ImageTheme = ThemeChoice & {prompt:string; negative:string; writer_hint:string; builtin:boolean; customized:boolean; archived:boolean};
+/** No theme: each design direction sets its own style. */
+export const AUTO_THEME = 'auto';
+export const themeName = (themes:ThemeChoice[], key?:string|null) =>
+  !key||key===AUTO_THEME ? 'Automatic' : themes.find(t=>t.key===key)?.label ?? key;
 export type LibraryPhoto = {id:number; label:string; width:number; height:number; archived:boolean; used_count:number; created_at:string};
 export type AISettings = {
   text_engine:'ollama'|'server'|'claude';claude_model:string;ollama_url:string;model:string;server_url:string;server_model:string;
@@ -76,7 +84,7 @@ export type Snapshot = {
   business:Business; profile:{details:Profile;logo_id:number|null;reference_id:number|null;brand_kit:Partial<BrandKit>;strategy:{objective?:string;positioning?:string;pillars?:string[]}};
   ai:{settings:AISettings;next_run_at:string|null;editable:boolean}; counts:Partial<Record<Status,number>>; accounts:Account[];
   posts:Post[]; notifications:Notice[]; providers:Record<Platform,boolean>;public_media_configured:boolean;
-  badges:{comments:number;ads:number}; sandbox:boolean; messaging:boolean; whatsapp_configured:boolean;
+  badges:{comments:number;ads:number}; image_themes:ThemeChoice[]; sandbox:boolean; messaging:boolean; whatsapp_configured:boolean;
   jobs:{id:number;state:string;mode:string;source:string;error:string|null;created_at:string}[];
   gpu:{plans_ready_by:string|null;rewrites_ready_by:string|null};
 };

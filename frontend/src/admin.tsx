@@ -1,6 +1,6 @@
-import {AlertTriangle, ArrowLeft, Building2, KeyRound, Lightbulb, LogOut, Menu, Plus, ShieldCheck, Trash2} from 'lucide-react';
-import {useCallback,useEffect,useState,type FormEvent} from 'react';
-import {api,errorMessage,packName,packSections,root,sectionName,timeLabel,type GrowthSettings,type Pack,type Section,type Snapshot,type User} from './data';
+import {AlertTriangle, Archive, ArrowLeft, Building2, KeyRound, Lightbulb, LogOut, Menu, Palette, Plus, RotateCcw, Save, ShieldCheck, Trash2} from 'lucide-react';
+import {useCallback,useEffect,useState,type FormEvent,type ReactNode} from 'react';
+import {api,errorMessage,packName,packSections,root,sectionName,timeLabel,type GrowthSettings,type ImageTheme,type Pack,type Section,type Snapshot,type User} from './data';
 import {Brand,CopyLink,Empty,PageTitle} from './common';
 import {AI,FormShell,ProfileForm} from './manage';
 import {RefinementFields,ReplyFields,SettingsForm} from './growth';
@@ -52,10 +52,10 @@ function Stats({c}:{c:Client}) {
 export function AdminApp({user,signOut}:{user:User;signOut:()=>Promise<void>}) {
   const [clients,setClients]=useState<Client[]>(),[error,setError]=useState('');
   const [selected,setSelected]=useState<number>(Number(new URLSearchParams(location.search).get('client'))||0);
-  const [mobile,setMobile]=useState(false),[security,setSecurity]=useState(false);
+  const [mobile,setMobile]=useState(false),[security,setSecurity]=useState(false),[themesPage,setThemesPage]=useState(false);
   const load=useCallback(async()=>{setClients((await api<{clients:Client[]}>('/api/admin/clients')).clients);},[]);
   useEffect(()=>{void load().catch(e=>setError(errorMessage(e)));const timer=setInterval(()=>void load().catch(()=>undefined),15000);return()=>clearInterval(timer);},[load]);
-  function open(id:number){setSelected(id);setSecurity(false);setMobile(false);history.replaceState(null,'',id?'/?client='+id:'/');window.scrollTo({top:0});}
+  function open(id:number){setSelected(id);setSecurity(false);setThemesPage(false);setMobile(false);history.replaceState(null,'',id?'/?client='+id:'/');window.scrollTo({top:0});}
   const client=clients?.find(c=>c.id===selected);
   const initials=user.name.split(/\s+/).slice(0,2).map(piece=>piece[0]).join('').toUpperCase();
   return <div className="layout admin-layout">
@@ -65,9 +65,10 @@ export function AdminApp({user,signOut}:{user:User;signOut:()=>Promise<void>}) {
       <span className="admin-badge">Admin</span>
       <nav aria-label="Clients">
         <span className="nav-label">ACCOUNT MANAGER</span>
-        <button className={'nav-link '+(!selected&&!security?'active':'')} aria-current={!selected&&!security?'page':undefined} onClick={()=>open(0)}><Building2 size={19}/>All clients</button>
+        <button className={'nav-link '+(!selected&&!security&&!themesPage?'active':'')} aria-current={!selected&&!security&&!themesPage?'page':undefined} onClick={()=>open(0)}><Building2 size={19}/>All clients</button>
         <button className={'nav-link '+(security?'active':'')} onClick={()=>{open(0);setSecurity(true);}}><ShieldCheck size={19}/>Sign-in security
           {!user.totp_enabled&&<i className="client-flag" title="Two-step sign-in is off"/>}</button>
+        <button className={'nav-link '+(themesPage?'active':'')} aria-current={themesPage?'page':undefined} onClick={()=>{open(0);setThemesPage(true);}}><Palette size={19}/>Image themes</button>
         <span className="nav-label">CLIENTS</span>
         {clients?.map(c=><button key={c.id} className={'nav-link client-link '+(selected===c.id?'active':'')} aria-current={selected===c.id?'page':undefined} onClick={()=>open(c.id)}>
           <span className="client-name">{c.name}</span><small className={'pack-tag '+c.pack}>{packName[c.pack]}</small>
@@ -78,10 +79,11 @@ export function AdminApp({user,signOut}:{user:User;signOut:()=>Promise<void>}) {
     </aside>
     <div className="main-area">
       <header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-menu" aria-label="Open navigation" onClick={()=>setMobile(true)}><Menu size={22}/></button>
-        <div className="mobile-brand"><Brand/></div><span>Admin</span><b>/</b><strong>{client?client.name:'All clients'}</strong></div></header>
+        <div className="mobile-brand"><Brand/></div><span>Admin</span><b>/</b><strong>{client?client.name:themesPage?'Image themes':security?'Sign-in security':'All clients'}</strong></div></header>
       <main className="workspace" id="main">
         {error&&<div className="error" role="alert">{error}</div>}
         {security?<div className="reading-width"><PageTitle title="Sign-in security" body="Your account can open every client, so protect it with a second step."/><TwoFactor user={user}/></div>
+          :themesPage?<ThemesAdmin/>
           :!clients?<div className="panel padded">Loading clients…</div>
           :client?<ClientAdmin key={client.id} client={client} reload={load} back={()=>open(0)}/>
           :<ClientList clients={clients} reload={load} open={open}/>}
@@ -243,3 +245,49 @@ function TeamTab({client,reload}:{client:Client;reload:()=>Promise<void>}) {
   </div>;
 }
 
+
+const BLANK_THEME = {label:'',description:'',prompt:'',negative:'',writer_hint:'',archived:false};
+type ThemeForm = typeof BLANK_THEME;
+const themeForm = (t:ImageTheme):ThemeForm => ({label:t.label,description:t.description,prompt:t.prompt,negative:t.negative,writer_hint:t.writer_hint,archived:t.archived});
+
+/** Image themes every client picks from. Their prompts are sent to the image model (and a hint to the text model). */
+function ThemesAdmin() {
+  const [items,setItems]=useState<ImageTheme[]>(),[adding,setAdding]=useState(false);
+  const {busy,error,success,run}=useRun();
+  const load=useCallback(async()=>{setItems((await api<{themes:ImageTheme[]}>('/api/admin/themes')).themes);},[]);
+  useEffect(()=>{void run(load);},[load]);
+  return <div className="reading-width"><PageTitle title="Image themes" body="The art styles clients choose when they generate content or redraw an image. The prompt leads every artwork prompt in that style; text on the poster is always added by the app."
+      actions={<button className="primary" onClick={()=>setAdding(!adding)}><Plus size={16}/> New theme</button>}/>
+    <Feedback error={error} success={success}/>
+    {adding&&<ThemeEditor title="New theme" initial={BLANK_THEME} busy={busy} save={form=>run(async()=>{
+      await api('/api/admin/themes','POST',form);setAdding(false);await load();},'Theme added. Clients can choose it now.')}/>}
+    {!items?<div className="panel padded">Loading themes…</div>:<div className="theme-admin-list">{items.map(t=><details key={t.key+(t.customized?'*':'')} className={'panel padded theme-admin'+(t.archived?' archived':'')}>
+      <summary><Palette size={16}/><strong>{t.label}</strong><small className="muted">{t.description}</small>
+        {t.builtin?<span className="pack-tag">{t.customized?'Built-in · edited':'Built-in'}</span>:<span className="pack-tag max">Added</span>}
+        {t.archived&&<span className="pack-tag">Archived</span>}</summary>
+      <ThemeEditor initial={themeForm(t)} busy={busy} save={form=>run(async()=>{await api('/api/admin/themes/'+t.key,'PUT',form);await load();},'Theme saved. New artwork in this style uses it.')}
+        extra={<>{(!t.builtin||t.customized)&&<button type="button" className="button" disabled={busy} onClick={()=>void run(async()=>{
+          await api('/api/admin/themes/'+t.key,'DELETE');await load();},t.builtin?'Back to the original prompts.':'Theme deleted.')}>
+          {t.builtin?<><RotateCcw size={15}/> Reset to original</>:<><Trash2 size={15}/> Delete</>}</button>}</>}/>
+    </details>)}</div>}
+  </div>;
+}
+
+function ThemeEditor({title,initial,busy,save,extra}:{title?:string;initial:ThemeForm;busy:boolean;save:(form:ThemeForm)=>Promise<void>;extra?:ReactNode}) {
+  const [form,setForm]=useState(initial);
+  const set=(key:keyof ThemeForm)=>(e:{target:{value:string}})=>setForm({...form,[key]:e.target.value});
+  return <form className="form-stack theme-editor" onSubmit={e=>{e.preventDefault();void save(form);}}>
+    {title&&<h2>{title}</h2>}
+    <div className="form-grid"><label>Name<input required minLength={2} maxLength={60} value={form.label} onChange={set('label')} placeholder="For example: Retro poster"/></label>
+      <label>What clients see<input maxLength={200} value={form.description} onChange={set('description')} placeholder="One line about the look"/></label></div>
+    <label>Style prompt for the image model<textarea required minLength={10} maxLength={600} rows={3} value={form.prompt} onChange={set('prompt')}
+      placeholder="retro 1970s travel poster illustration, warm muted colors, grain texture, simple bold shapes"/>
+      <small className="muted">Comma-separated style words work best. Don't ask for text: the model can't spell, so the app adds it.</small></label>
+    <label>Keep out of the image<input maxLength={400} value={form.negative} onChange={set('negative')} placeholder="photo, realistic, 3d render"/>
+      <small className="muted">Added to the usual list (text, watermarks…). Z-Image Turbo ignores it.</small></label>
+    <label>Hint for the text model<input maxLength={300} value={form.writer_hint} onChange={set('writer_hint')} placeholder="Describe one subject with simple shapes and a warm sunset."/>
+      <small className="muted">How the caption writer should describe the artwork so it suits this style.</small></label>
+    <label className="check-label"><input type="checkbox" checked={form.archived} onChange={e=>setForm({...form,archived:e.target.checked})}/> Archived: hidden from clients (posts that use it still draw)</label>
+    <div className="actions"><button className="primary" disabled={busy}>{form.archived?<Archive size={16}/>:<Save size={16}/>} Save theme</button>{extra}</div>
+  </form>;
+}

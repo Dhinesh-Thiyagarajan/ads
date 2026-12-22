@@ -1,7 +1,7 @@
 import {ArrowDownRight, ArrowRight, CalendarClock, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Circle, CircleAlert, Clock3, FileText, MessageCircle, Square, WandSparkles, X} from 'lucide-react';
 import {useMemo,useState} from 'react';
-import {ACTIVE_JOB, api, canManage, problems, dateInput, errorMessage, platformName, root, statusName, timeLabel, zonedISO, type Post, type Snapshot, type Status} from './data';
-import {Checks, Creative, Empty, PageTitle, PlatformIcon, PlatformLabel, StatusPill} from './common';
+import {ACTIVE_JOB, AUTO_THEME, api, canManage, themeName, problems, dateInput, errorMessage, platformName, root, statusName, timeLabel, zonedISO, type Post, type Snapshot, type Status} from './data';
+import {Checks, Creative, Empty, PageTitle, PlatformIcon, PlatformLabel, StatusPill, ThemePicker} from './common';
 
 type View = (page:string)=>void;
 
@@ -252,11 +252,18 @@ export function Calendar({snap,open,plan,refresh,toast}:{snap:Snapshot;open:(p:P
 
 export function PlanDialog({snap,close,refresh}:{snap:Snapshot;close:()=>void;refresh:()=>Promise<void>}) {
   const [days,setDays]=useState(7),[count,setCount]=useState(5),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  // '' sends no theme, so the brand kit's default applies.
+  const [theme,setTheme]=useState('');
+  const kitTheme=snap.profile.brand_kit.theme??AUTO_THEME;
+  const brandDefault={key:'',label:'Brand default',description:`Your brand kit's style: ${themeName(snap.image_themes,kitTheme)}.`};
   return <><h2>Generate a content plan</h2><p>Use your saved business profile to create new topics, captions, and creatives. Every post goes to the approval queue.</p>
     <form className="form-stack" onSubmit={async e=>{e.preventDefault();setError('');setBusy(true);try{
-      await api(root(snap.business.id)+'/plan','POST',{days,count});await refresh();close();
+      await api(root(snap.business.id)+'/plan','POST',{days,count,...(theme?{theme}:{})});await refresh();close();
     }catch(err){setError(errorMessage(err));}finally{setBusy(false);}}}>
       <div className="form-grid"><label>Days to plan<input type="number" min="1" max="31" value={days} onChange={e=>setDays(+e.target.value)}/></label>
       <label>Number of drafts<input type="number" min="1" max="14" value={count} onChange={e=>setCount(+e.target.value)}/></label></div>
+      <fieldset className="theme-fieldset"><legend>Image theme</legend>
+        <small className="muted">The art style for this plan's posters. Text is added by the app, so it stays readable in every style.</small>
+        <ThemePicker themes={snap.image_themes} value={theme} onChange={setTheme} extra={[brandDefault]}/></fieldset>
       {error&&<div className="error" role="alert">{error}</div>}<button className="primary" disabled={busy}><WandSparkles size={16}/> {busy?'Queuing…':'Generate drafts'}</button></form></>;
 }

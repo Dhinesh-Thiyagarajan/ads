@@ -56,6 +56,12 @@ def media_file(conn, business_id, media_id):
     return path
 
 
+def poster_images(conn, business_id, creative):
+    """The images added to a poster in the poster editor, in order."""
+    images = ((creative.get("design") or {}).get("style") or {}).get("images") or []
+    return [decode_image(media_file(conn, business_id, image["media_id"]).read_bytes()) for image in images]
+
+
 def media_signature(business_id, media_id, expires):
     message = f"instagram-media:{business_id}:{media_id}:{expires}".encode()
     return hmac.new(core.SECRET.encode(), message, hashlib.sha256).hexdigest()
@@ -96,9 +102,9 @@ class ComfyUI:
         response.raise_for_status()
         return response.json()[node]["input"]["required"][field][0]
 
-    def generate(self, prompt, reference=None, *, dimensions=None, seed=None):
+    def generate(self, prompt, reference=None, *, dimensions=None, seed=None, negative=""):
         with httpx.Client(base_url=self.url, timeout=15, trust_env=False) as client:
-            graph = self.workflow(prompt,dimensions=dimensions,seed=seed)
+            graph = self.workflow(prompt,dimensions=dimensions,seed=seed,negative=negative)
             if reference is not None:
                 content = io.BytesIO()
                 latent = graph["4"]["inputs"]
@@ -141,15 +147,17 @@ class ComfyUI:
         except httpx.RequestError:
             pass
 
-    def workflow(self, prompt, *, dimensions=None, seed=None):
+    def workflow(self, prompt, *, dimensions=None, seed=None, negative=""):
+        """negative: what an image theme wants kept out (photo for anime, cartoon for realistic), added to the usual list."""
         cfg = self.config
         width,height = dimensions or (cfg.width,cfg.height)
         if self.family["label"] != "SDXL":
-            return self.transformer_workflow(prompt,width,height,seed)
+            return self.transformer_workflow(prompt,width,height,seed,negative)
         return {
             "1":{"class_type":"CheckpointLoaderSimple","inputs":{"ckpt_name":cfg.image_model}},
             "2":{"class_type":"CLIPTextEncode","inputs":{"clip":["1",1],"text":prompt}},
-            "3":{"class_type":"CLIPTextEncode","inputs":{"clip":["1",1],"text":"text, words, logo, watermark, poster mockup, border, illegible text, duplicated subjects, broken anatomy, blurry"}},
+            "3":{"class_type":"CLIPTextEncode","inputs":{"clip":["1",1],"text":", ".join(filter(None,("text, words, logo, watermark, poster mockup, border, illegible text, "
+                                                                     "duplicated subjects, broken anatomy, blurry",negative)))}},
             "4":{"class_type":"EmptyLatentImage","inputs":{"width":max(64,width // 8 * 8),"height":max(64,height // 8 * 8),"batch_size":1}},
             "5":{"class_type":"KSampler","inputs":{"seed":seed if seed is not None else secrets.randbits(48),"steps":cfg.steps,
                  "cfg":5.5,"sampler_name":"dpmpp_2m","scheduler":"karras","denoise":1,"model":["1",0],
@@ -158,7 +166,7 @@ class ComfyUI:
             "8":{"class_type":"PreviewImage","inputs":{"images":["6",0]}}
         }
 
-    def transformer_workflow(self, prompt, width, height, seed):
+    def transformer_workflow(self, prompt, width, height, seed, negative=""):
         """Qwen-Image and Z-Image: separate diffusion model, text encoder and VAE files."""
         cfg,family = self.config,self.family
         size = lambda value: max(64,value // 16 * 16)
@@ -171,7 +179,8 @@ class ComfyUI:
             "2":{"class_type":"CLIPTextEncode","inputs":{"clip":["11",0],"text":prompt}},
             # Without guidance (cfg 1, Z-Image Turbo) the negative prompt is ignored, so skip encoding it, as ComfyUI's template does.
             "3":({"class_type":"ConditioningZeroOut","inputs":{"conditioning":["2",0]}} if family["cfg"] <= 1 else
-                 {"class_type":"CLIPTextEncode","inputs":{"clip":["11",0],"text":"text, words, logo, watermark, border, blurry, distorted"}}),
+                 {"class_type":"CLIPTextEncode","inputs":{"clip":["11",0],"text":", ".join(filter(None,(
+                     "text, words, logo, watermark, border, blurry, distorted",negative)))}}),
             "4":{"class_type":"EmptySD3LatentImage","inputs":{"width":size(width),"height":size(height),"batch_size":1}},
             "5":{"class_type":"KSampler","inputs":{"seed":seed if seed is not None else secrets.randbits(48),"steps":cfg.steps,
                  "cfg":family["cfg"],"sampler_name":family["sampler"],"scheduler":"simple","denoise":1,"model":["13",0],

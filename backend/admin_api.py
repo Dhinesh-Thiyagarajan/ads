@@ -5,9 +5,9 @@ import os
 from fastapi import APIRouter, HTTPException, Request
 from psycopg.types.json import Jsonb
 
-from . import core, growth
+from . import core, growth, themes
 from .ai import next_run
-from .schemas import AIConfig, ClientCreate, ClientUpdate, Settings
+from .schemas import AIConfig, ClientCreate, ClientUpdate, ImageTheme, Settings
 
 router = APIRouter()
 
@@ -104,3 +104,53 @@ def login_link(bid: int, uid: int, request: Request):
         link = core.access_link(conn, uid, "reset" if member["activated_at"] else "invite", actor["id"])
         core.audit(conn, bid, "client.link_created", actor["id"], member_id=uid, purpose=link["purpose"])
         return link
+
+
+# ---------- Image themes ----------
+# Shared by every client: the built-in themes (backend/themes.py) and any you add. Clients pick one when they
+# generate content or regenerate an image; only you see or change the prompts.
+
+@router.get("/api/admin/themes")
+def list_themes(request: Request):
+    with core.db() as conn:
+        core.require_admin(conn, request)
+        return {"themes": themes.all_themes(conn)}
+
+
+@router.post("/api/admin/themes", status_code=201)
+def create_theme(body: ImageTheme, request: Request):
+    with core.db() as conn:
+        actor = core.require_admin(conn, request)
+        base, taken = themes.slug(body.label), {theme["key"] for theme in themes.all_themes(conn)}
+        key = next(candidate for candidate in (base if len(base) > 1 else "theme",
+                                               *(f"{base}-{n}" for n in range(2, 1000))) if candidate not in taken)
+        conn.execute("""INSERT INTO image_themes(key,label,description,prompt,negative,writer_hint,archived,created_by)
+                        VALUES (%(key)s,%(label)s,%(description)s,%(prompt)s,%(negative)s,%(writer_hint)s,%(archived)s,%(by)s)""",
+                     body.model_dump() | {"key": key, "by": actor["id"]})
+        return themes.get(conn, key)
+
+
+@router.put("/api/admin/themes/{key}")
+def update_theme(key: str, body: ImageTheme, request: Request):
+    """Edit an added theme, or give a built-in one new prompts (or archive it) without changing code."""
+    with core.db() as conn:
+        actor = core.require_admin(conn, request)
+        if not themes.get(conn, key):
+            raise HTTPException(404, "Theme not found.")
+        conn.execute("""INSERT INTO image_themes(key,label,description,prompt,negative,writer_hint,archived,created_by)
+                        VALUES (%(key)s,%(label)s,%(description)s,%(prompt)s,%(negative)s,%(writer_hint)s,%(archived)s,%(by)s)
+                        ON CONFLICT (key) DO UPDATE SET label=EXCLUDED.label,description=EXCLUDED.description,
+                          prompt=EXCLUDED.prompt,negative=EXCLUDED.negative,writer_hint=EXCLUDED.writer_hint,
+                          archived=EXCLUDED.archived,updated_at=now()""",
+                     body.model_dump() | {"key": key, "by": actor["id"]})
+        return themes.get(conn, key)
+
+
+@router.delete("/api/admin/themes/{key}")
+def delete_theme(key: str, request: Request):
+    """An added theme is deleted (its posts draw without a theme); a built-in one goes back to its own prompts."""
+    with core.db() as conn:
+        core.require_admin(conn, request)
+        if not conn.execute("DELETE FROM image_themes WHERE key=%s RETURNING key", (key,)).fetchone():
+            raise HTTPException(404, "Nothing to delete or reset for this theme.")
+        return {"ok": True, "theme": themes.get(conn, key)}

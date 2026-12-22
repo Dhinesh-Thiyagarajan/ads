@@ -1,10 +1,12 @@
-import {ArrowLeft, ArrowRight, Check, ChevronRight, CircleAlert, Download, ExternalLink, ImagePlus, Images, Layers, Mail, MessageCircle, Phone, RefreshCw, ShieldCheck, Trash2, Upload, WandSparkles} from 'lucide-react';
-import {useEffect,useState,type FormEvent,type ReactNode} from 'react';
-import {allPlatforms,api,blankProfile,captionLimit,creativeDirections,dateInput,errorMessage,maxImages,media,platformName,posterSize,problems,root,timeLabel,zonedISO,type AISettings,type Account,type Business,type CreativeDirection,type Post,type Profile,type Snapshot,type User,canManage,packName,packSections,sectionName,type Section,type Support,type AnalyticsOverview,hourLabel,metricName} from './data';
+import {ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, CircleAlert, Download, ExternalLink, ImagePlus, Images, Layers, Mail, MessageCircle, Palette, Pencil, Phone, RefreshCw, ShieldCheck, Trash2, Upload, WandSparkles} from 'lucide-react';
+import {useEffect,useRef,useState,type FormEvent,type ReactNode} from 'react';
+import {AUTO_THEME,allPlatforms,api,blankProfile,captionLimit,creativeDirections,dateInput,errorMessage,maxImages,media,platformName,posterSize,problems,root,timeLabel,zonedISO,type AISettings,type Account,type Business,type CreativeDirection,type Post,type Profile,type Snapshot,type User,canManage,packName,packSections,sectionName,type Section,type Support,type AnalyticsOverview,hourLabel,metricName} from './data';
 import {CopyLink} from './common';
 import {APP_NAME,Checks,Empty,PageTitle,PlatformLabel,StatusPill} from './common';
 import {RejectReason,isLate} from './overview';
 import {LibraryPicker} from './library';
+import {PosterEditor} from './poster-editor';
+import {CopyPoster,PosterHistory} from './poster-tools';
 import {TwoFactor} from './security';
 
 function Feedback({error,success}:{error?:string;success?:string}) {
@@ -88,6 +90,16 @@ export function ProfileForm({initial,onSave,cancel,snapshot,refresh}:{initial?:P
   </>;
 }
 
+/** A post's images: one at a time, so a carousel doesn't push everything below it out of view. */
+function PostImages({urls}:{urls:string[]}) {
+  const [index,setIndex]=useState(0),count=urls.length;
+  if(count===1)return <div className="editor-images"><img src={urls[0]} alt="Post creative"/></div>;
+  return <div className="editor-images"><div className="editor-slide"><img src={urls[index]} alt={`Carousel image ${index+1} of ${count}`}/>
+      <button type="button" className="slide-step back" aria-label="Previous image" disabled={index===0} onClick={()=>setIndex(index-1)}><ChevronLeft size={18}/></button>
+      <button type="button" className="slide-step next" aria-label="Next image" disabled={index===count-1} onClick={()=>setIndex(index+1)}><ChevronRight size={18}/></button></div>
+    <div className="slide-thumbs">{urls.map((url,i)=><button type="button" key={i} aria-label={'Show image '+(i+1)} aria-current={i===index} onClick={()=>setIndex(i)}><img src={url} alt=""/></button>)}</div></div>;
+}
+
 export function Editor({initial,snap,close,refresh}:{initial:Post;snap:Snapshot;close:()=>void;refresh:()=>Promise<void>}) {
   const bid=snap.business.id,zone=snap.business.timezone,path=root(bid)+'/posts/'+initial.id;
   const [post,setPost]=useState(initial);
@@ -102,9 +114,13 @@ export function Editor({initial,snap,close,refresh}:{initial:Post;snap:Snapshot;
   const [prompt,setPrompt]=useState(initial.creative.image_prompt??'');
   const [support,setSupport]=useState(initial.creative.supporting_text??'');
   const [direction,setDirection]=useState<CreativeDirection|'auto'>(initial.creative.direction??'auto');
+  const [imageTheme,setImageTheme]=useState(initial.creative.theme??AUTO_THEME);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[success,setSuccess]=useState('');
   const [confirmDelete,setConfirmDelete]=useState(false);
-  const [rejecting,setRejecting]=useState(false),[changes,setChanges]=useState(''),[picking,setPicking]=useState(false);
+  const [rejecting,setRejecting]=useState(false),[changes,setChanges]=useState(''),[picking,setPicking]=useState(false),[designing,setDesigning]=useState(false);
+  // Opening or leaving the poster editor starts at the top, not where the other view was scrolled to.
+  const heading=useRef<HTMLDivElement>(null),dialog=useRef<HTMLDialogElement>(null);
+  useEffect(()=>{dialog.current??=heading.current?.closest('dialog')??null;dialog.current?.scrollTo(0,0);},[designing]);
   const locked=['published','publishing','generating'].includes(post.status)||post.uncertain;
   const dirty=topic!==post.topic||caption!==post.caption||tags!==post.hashtags.join(' ')||schedule!==dateInput(post.scheduled_at,zone)||
     account!==(post.account_id??0)||assets.join(',')!==post.media_ids.join(',')||headline!==(post.creative.headline??'')||
@@ -133,9 +149,12 @@ export function Editor({initial,snap,close,refresh}:{initial:Post;snap:Snapshot;
     void run(async()=>{await api(path+'/'+kind,'POST',{revision:post.revision,reason});setRejecting(false);setPost(await api<Post>(path));},
       kind==='approve'?'Post approved.':'Post rejected. The next drafts will take your reason into account.');
   }
-  function regenerate(kind:string,instructions='') {
-    void run(async()=>{await api(path+'/regenerate/'+kind,'POST',{revision:post.revision,instructions});close();},'Regeneration queued.');
+  function regenerate(kind:string,instructions='',theme?:string) {
+    void run(async()=>{await api(path+'/regenerate/'+kind,'POST',{revision:post.revision,instructions,...(theme?{theme}:{})});close();},'Regeneration queued.');
   }
+  const currentTheme=post.creative.theme??AUTO_THEME;
+  // A theme the admin has since archived still shows for the post that uses it.
+  const themeOptions=[...snap.image_themes,...(currentTheme!==AUTO_THEME&&!snap.image_themes.some(t=>t.key===currentTheme)?[{key:currentTheme,label:currentTheme,description:''}]:[])];
   async function upload(files:FileList|null) {
     if(!files?.length)return;
     setBusy(true);setError('');
@@ -148,22 +167,40 @@ export function Editor({initial,snap,close,refresh}:{initial:Post;snap:Snapshot;
     } catch(e){setError(errorMessage(e));}
     finally{setBusy(false);}
   }
-  return <><div className="editor-heading"><div><PlatformLabel platform={post.platform}/><h2>{post.topic}</h2><p>Created {timeLabel(post.created_at,zone)}</p></div><StatusPill status={post.status}/></div>
+  // The poster editor needs the artwork without its text, and the poster it was used on.
+  const canDesign=!locked&&!!post.creative.artwork_id&&post.media_ids.length>0&&assets.join(',')===post.media_ids.join(',');
+  async function designed(message='Poster updated. This revision is ready for approval.') {
+    const updated=await api<Post>(path);
+    setPost(updated);setAssets(updated.media_ids);setHeadline(updated.creative.headline??'');setCTA(updated.creative.call_to_action??'');
+    setSupport(updated.creative.supporting_text??'');setDirection(updated.creative.direction??'auto');
+    setDesigning(false);setError('');setSuccess(message);await refresh();
+  }
+  if(designing)return <PosterEditor businessId={bid} path={path} done={()=>designed()} cancel={()=>setDesigning(false)}/>;
+  return <><div className="editor-heading" ref={heading}><div><PlatformLabel platform={post.platform}/><h2>{post.topic}</h2><p>Created {timeLabel(post.created_at,zone)}</p></div><StatusPill status={post.status}/></div>
   <div className="editor-grid"><section className="editor-preview">
-    {assets.length ? <div className="editor-images">{assets.map((id,index)=><img key={id} src={media(bid,id)} alt={assets.length===1?'Post creative':'Carousel image '+(index+1)}/>)}</div>
+    {assets.length ? <PostImages key={assets.join()} urls={assets.map(id=>media(bid,id))}/>
       : <Empty title="No creative attached" body="Generate a creative or upload an image."/>}
+    {canDesign&&<button type="button" className="button edit-poster" disabled={busy||dirty} title={dirty?'Save your changes first':undefined}
+      onClick={()=>{setSuccess('');setDesigning(true);}}><Pencil size={15}/> Edit poster: text, pictures and colours</button>}
+    {!locked&&<PosterHistory post={post} businessId={bid} busy={busy||dirty} when={at=>timeLabel(at,zone)} restored={()=>designed('The earlier poster is back. This revision is ready for approval.')}/>}
+    {canDesign&&<CopyPoster post={post} businessId={bid} busy={busy||dirty} copied={refresh}/>}
     {!locked&&<div className="actions"><label className="upload-button"><ImagePlus size={16}/> Upload images<input aria-label="Upload images" type="file" multiple={maxImages[post.platform]>1} accept="image/png,image/jpeg,image/webp" onChange={e=>void upload(e.target.files)}/></label>
-      <button type="button" className="button small" onClick={()=>setPicking(!picking)}><Images size={15}/> From library</button></div>}
+      <button type="button" className="button small" onClick={()=>setPicking(!picking)}><Images size={15}/> From library</button>
+      {assets.length>0&&<button type="button" className="text-button" onClick={()=>setAssets([])}>Remove images</button>}</div>}
     {picking&&!locked&&<LibraryPicker businessId={bid} limit={maxImages[post.platform]} selected={assets} choose={ids=>{setAssets(ids);setPicking(false);}}/>}
-    {assets.length>0&&!locked&&<button className="text-button" onClick={()=>setAssets([])}>Remove images</button>}
     <small className="muted">{platformName[post.platform]} posters are {posterSize[post.platform]}{maxImages[post.platform]>1?`, up to ${maxImages[post.platform]} images (a carousel)`:', one image'}.</small>
+    {!locked&&<div className="theme-regenerate"><label>Image theme<select value={imageTheme} onChange={e=>setImageTheme(e.target.value)}>
+        <option value={AUTO_THEME}>Automatic (from the design direction)</option>
+        {themeOptions.map(t=><option key={t.key} value={t.key}>{t.label}</option>)}</select></label>
+      <button type="button" className="button small" disabled={busy||dirty} title={dirty?'Save your changes first':undefined}
+        onClick={()=>regenerate('image','',imageTheme)}><Palette size={15}/> {imageTheme===currentTheme?'Redraw image':'Redraw in this theme'}</button></div>}
     {post.creative.experiment&&<small className="muted">This draft is an experiment: it tries something different from what has worked so far.</small>}
     {post.creative.image_error&&<p className="error">{post.creative.image_error}</p>}
     {post.history?.length ? <details className="history"><summary>Post activity</summary>{post.history.map((item,i)=><div key={i}><strong>{item.action.replaceAll('.',' ').replaceAll('_',' ')}</strong><small>{item.actor??APP_NAME} · {timeLabel(item.created_at,zone)}</small></div>)}</details>:null}
   </section>
   <form className="form-stack" onSubmit={save}>
     <label>Topic<input value={topic} maxLength={180} onChange={e=>setTopic(e.target.value)} disabled={locked} required/></label>
-    <label>Caption<textarea value={caption} rows={9} onChange={e=>setCaption(e.target.value)} disabled={locked}/>
+    <label>Caption<textarea value={caption} rows={6} onChange={e=>setCaption(e.target.value)} disabled={locked}/>
       <small className={'counter'+(caption.length>captionLimit[post.platform]?' over':'')}>{caption.length.toLocaleString()} / {captionLimit[post.platform].toLocaleString()} characters</small></label>
     <label>Hashtags<input value={tags} onChange={e=>setTags(e.target.value)} disabled={locked}/></label>
     <div className="form-grid"><label>Publishing time<input type="datetime-local" value={schedule} onChange={e=>setSchedule(e.target.value)} disabled={locked}/></label>

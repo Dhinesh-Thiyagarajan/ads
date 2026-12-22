@@ -1,6 +1,6 @@
 import {useState,type ReactNode} from 'react';
-import {AlertTriangle, Check, Copy, Facebook, Info, Instagram, Layers, Linkedin, MapPin, PanelsTopLeft, Sparkles} from 'lucide-react';
-import {media, platformName, statusName, type Check as QualityCheck, type Platform, type Post, type Status} from './data';
+import {AlertTriangle, Check, Copy, Facebook, Info, Instagram, Layers, Linkedin, MapPin, Palette, PanelsTopLeft, Sparkles} from 'lucide-react';
+import {AUTO_THEME, media, platformName, statusName, type Check as QualityCheck, type Platform, type Post, type Status, type ThemeChoice} from './data';
 
 export const APP_NAME = 'TwoByte Ads';
 
@@ -44,4 +44,15 @@ export function CopyLink({url,note}:{url:string;note:string}) {
   return <div className="copy-link"><small>{note}</small><div className="copy-row"><input readOnly value={url} aria-label="One-time link" onFocus={e=>e.target.select()}/>
     <button type="button" className="button small" onClick={()=>void navigator.clipboard.writeText(url).then(()=>setCopied(true))}>
       {copied?<><Check size={14}/> Copied</>:<><Copy size={14}/> Copy</>}</button></div></div>;
+}
+
+/** Choose the art style of the poster artwork. Each option is a card with what the style looks like. */
+export function ThemePicker({themes,value,onChange,extra=[],disabled=false}:{themes:ThemeChoice[];value:string;onChange:(key:string)=>void;
+  extra?:ThemeChoice[];disabled?:boolean}) {
+  const options=[...extra,{key:AUTO_THEME,label:'Automatic',description:'Each post\'s design direction picks the style.'},...themes];
+  return <div className="theme-grid" role="radiogroup" aria-label="Image theme">
+    {options.map(theme=><label key={theme.key} className={'theme-option'+(value===theme.key?' selected':'')}>
+      <input type="radio" name="image-theme" value={theme.key} checked={value===theme.key} disabled={disabled} onChange={()=>onChange(theme.key)}/>
+      <strong><Palette size={14}/> {theme.label}</strong><small>{theme.description}</small></label>)}
+  </div>;
 }

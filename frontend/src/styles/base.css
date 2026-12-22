@@ -63,7 +63,7 @@ svg{flex-shrink:0}
 .sidebar nav{overflow-y:auto;overflow-x:hidden}
 .sidebar nav.admin-nav{overflow:visible;flex:none}
 .nav-label{font-size:.64rem;letter-spacing:.12em;color:var(--muted);font-weight:700;display:block;padding:0 11px 8px}
-.sidebar nav>div:nth-child(5) .nav-label{padding-top:26px}
+.sidebar nav>div:not(:first-child) .nav-label{padding-top:26px}
 .nav-link{border:0;text-align:left;background:transparent;display:flex;align-items:center;gap:10px;padding:10px 11px;width:100%;color:var(--ink);font-size:.86rem;font-weight:560;border-radius:8px;min-height:40px;white-space:nowrap}
 .nav-link:hover,.icon-button:hover{background:var(--hover)}
 .nav-link.active{background:var(--soft);color:var(--accent);font-weight:700}

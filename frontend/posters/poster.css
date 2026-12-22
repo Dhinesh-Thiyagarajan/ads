@@ -9,11 +9,11 @@ html, body { width:100%; height:100%; margin:0; overflow:hidden; }
   background:var(--paper); color:var(--ink); font-family:var(--font,Arial,"Helvetica Neue",sans-serif);
 }
 .counter {
-  position:absolute; right:5%; top:5%; z-index:4; padding:.8cqmin 1.6cqmin; border-radius:4cqmin;
+  position:absolute; right:5%; top:5%; z-index:60; padding:.8cqmin 1.6cqmin; border-radius:4cqmin;
   background:var(--night); color:#fff; font-size:2.6cqmin; font-weight:750; letter-spacing:.02em;
 }
 header {
-  position:absolute; left:6.2%; top:4.5%; width:80%; height:8%; z-index:3;
+  position:absolute; left:6.2%; top:4.5%; width:80%; height:8%; z-index:50;
   display:flex; align-items:center; gap:1.7cqmin; font-size:3.1cqmin; font-weight:750;
   letter-spacing:-.04em; line-height:1.02; overflow-wrap:anywhere;
 }
@@ -29,7 +29,7 @@ header > span { max-width:75%; }
 .art,.art-fragment { position:absolute; overflow:hidden; background:#dfddd0; }
 .subject { width:100%; height:100%; display:block; object-fit:cover; object-position:center; }
 .geometry { position:absolute; pointer-events:none; }
-.copy { position:absolute; z-index:2; display:flex; flex-direction:column; justify-content:flex-end; gap:1.55cqmin; }
+.copy { position:absolute; z-index:40; display:flex; flex-direction:column; justify-content:flex-end; gap:1.55cqmin; }
 h1,.support { flex-shrink:0; }
 h1 {
   font-size:10.8cqmin; line-height:.95; letter-spacing:-.073em; font-weight:850;
@@ -37,7 +37,7 @@ h1 {
 }
 .support { font-size:3.2cqmin; line-height:1.15; margin:0; overflow-wrap:anywhere; }
 footer {
-  position:absolute; z-index:3; display:flex; align-items:center; gap:2.2cqmin; min-width:0;
+  position:absolute; z-index:50; display:flex; align-items:center; gap:2.2cqmin; min-width:0;
   left:6.2%; width:87.6%; top:90%; height:7%; overflow-wrap:anywhere;
 }
 .cta {
@@ -48,10 +48,10 @@ footer {
 .contact { min-width:0; font-size:2.6cqmin; font-weight:650; text-align:right; margin-left:auto; line-height:1.12; }
 
 /* Illustrated education campaign with inset artwork and a geometric print border. */
-.illustrated { background:#f8f2e5; }
+.illustrated { background:var(--custom-background,#f8f2e5); }
 .illustrated header { color:var(--night); }
 .illustrated .geometry {
-  inset:41% 0 0; background:var(--brand);
+  inset:calc(100% - 59% * var(--panel-size,1)) 0 0; background:var(--custom-panel,var(--mark,var(--brand)));
   clip-path:polygon(0 8%,100% 0,100% 100%,0 100%);
 }
 .illustrated::after {
@@ -60,33 +60,33 @@ footer {
 }
 .illustrated .copy { left:6.2%; width:84%; top:13%; height:27%; color:var(--night); }
 .illustrated h1 { font-size:11.3cqmin; }
-.illustrated .art { left:6.2%; right:6.2%; top:44%; bottom:12%; border:1cqmin solid #f8f2e5; border-radius:1.65cqmin; }
+.illustrated .art { left:6.2%; right:6.2%; top:44%; bottom:12%; border:1cqmin solid var(--custom-background,#f8f2e5); border-radius:1.65cqmin; }
 .illustrated .art .subject { object-position:50% 52%; }
 .illustrated footer { color:white; }
 .illustrated .cta { background:var(--spot); color:#1a2131; }
 
 /* High-contrast split announcement with the artwork in its own vertical column. */
-.split { background:var(--tint); }
-.split .geometry { inset:0 0 0 54%; background:var(--brand); }
+.split { background:var(--custom-background,var(--tint)); }
+.split .geometry { inset:0 0 0 calc(100% - 46% * var(--panel-size,1)); background:var(--custom-panel,var(--corner,var(--brand))); }
 .split .art { left:48%; right:0; top:13%; bottom:0; border-radius:20cqmin 0 0 0; border-left:1cqmin solid var(--spot); }
-.split .copy { left:6.2%; width:43%; top:18%; height:60%; justify-content:center; background:var(--tint); padding-right:1.2cqmin; }
+.split .copy { left:6.2%; width:40%; top:18%; height:60%; justify-content:center; background:var(--custom-background,var(--tint)); padding-right:1.2cqmin; }
 .split h1 { font-size:9.6cqmin; text-wrap:wrap; }
-.split footer { width:42%; top:83%; height:12%; flex-wrap:wrap; align-content:center; gap:1cqmin; }
+.split footer { width:39%; top:83%; height:12%; flex-wrap:wrap; align-content:center; gap:1cqmin; }
 .split .contact { margin:0; text-align:left; }
 
 /* Editorial typography with a picture story and a visible masthead rule. */
-.editorial { background:#fffaf0; }
-.editorial header { width:87.6%; border-bottom:.27cqmin solid var(--brand); height:8.8%; padding-bottom:1.05cqmin; }
+.editorial { background:var(--custom-background,#fffaf0); }
+.editorial header { width:87.6%; border-bottom:.27cqmin solid var(--mark,var(--brand)); height:8.8%; padding-bottom:1.05cqmin; }
 .editorial .copy { left:6.2%; width:87.6%; top:13%; height:28%; }
-.editorial h1 { font:700 11.4cqmin/.88 Georgia,serif; letter-spacing:-.081em; color:var(--night); }
-.editorial .support { padding-left:1.4cqmin; border-left:.44cqmin solid var(--brand); }
+.editorial h1 { font:700 11.4cqmin/.88 Georgia,"Poster Noto Sans",serif; letter-spacing:-.081em; color:var(--night); }
+.editorial .support { padding-left:1.4cqmin; border-left:.44cqmin solid var(--mark,var(--brand)); }
 .editorial .art { left:6.2%; right:6.2%; top:45%; bottom:13%; }
-.editorial .geometry { inset:87% 6.2% auto; height:.25cqmin; background:var(--brand); }
-.editorial .cta { background:none; color:var(--night); border:1px solid var(--brand); }
+.editorial .geometry { inset:87% 6.2% auto; height:calc(.25cqmin * var(--panel-size,1)); background:var(--mark,var(--brand)); }
+.editorial .cta { background:none; color:var(--night); border:1px solid var(--mark,var(--brand)); }
 
 /* Full-bleed subject with an opaque lower panel for reliable contrast. */
-.photographic .art { inset:0 0 34%; }
-.photographic .geometry { inset:66% 0 0; background:var(--night); }
+.photographic .art { inset:0 0 min(100%,calc(34% * var(--panel-size,1))); }
+.photographic .geometry { inset:calc(100% - 34% * var(--panel-size,1)) 0 0; background:var(--custom-background,var(--night)); }
 .photographic header { background:#fffaf0; width:max-content; max-width:87.6%; padding:.7cqmin 2cqmin .7cqmin .7cqmin; border-radius:1.1cqmin; }
 .photographic .copy { left:6.2%; width:87.6%; top:67%; height:21%; color:white; justify-content:center; }
 .photographic h1 { font-size:8.9cqmin; }
@@ -94,9 +94,9 @@ footer {
 .photographic .cta { color:var(--ink); background:var(--spot); }
 
 /* Coaching campaign with an arched photo, angled accents, and a colored callout band. */
-.coaching { background:#fbf7ec; }
+.coaching { background:var(--custom-background,#fbf7ec); }
 .coaching header { color:var(--night); }
-.coaching .geometry { inset:77% 0 0; background:var(--night); }
+.coaching .geometry { inset:calc(100% - 23% * var(--panel-size,1)) 0 0; background:var(--custom-panel,var(--night)); }
 .coaching .geometry::before {
   content:""; position:absolute; inset:-26% -9% auto 56%; height:80%;
   background:var(--spot); transform:rotate(-14deg); border-radius:1.6cqmin;
@@ -119,10 +119,10 @@ footer {
 .coaching .cta { background:#fcf7e9; color:var(--night); }
 
 /* Product and software campaign with framed image and a technical grid. */
-.technology { background:var(--night); color:#fff; }
+.technology { background:var(--custom-background,var(--night)); color:#fff; }
 .technology .geometry {
-  inset:0 0 0 43%; transform:skew(-11deg);
-  background-color:color-mix(in srgb,var(--brand) 34%,var(--night));
+  inset:0 0 0 calc(100% - 57% * var(--panel-size,1)); transform:skew(-11deg);
+  background-color:var(--custom-panel,var(--grid,color-mix(in srgb,var(--brand) 34%,var(--night))));
   background-image:linear-gradient(#ffffff21 1px,transparent 1px),linear-gradient(90deg,#ffffff21 1px,transparent 1px);
   background-size:5cqmin 5cqmin;
 }
@@ -134,51 +134,81 @@ footer {
 .technology .cta { background:var(--spot); color:var(--night); }
 
 /* Mixed-media spread with nested image crops and offset copy. */
-.collage { background:var(--spot); color:var(--night); }
-.collage .geometry { inset:17% -10% 12% 25%; transform:rotate(-8deg); background:#fff8eb; }
-.collage .art { left:34%; right:7%; top:18%; bottom:23%; transform:rotate(4deg); border:1cqmin solid #fff8eb; }
-.collage .art-fragment { left:6%; width:29%; height:21%; top:18%; transform:rotate(-8deg); border:.8cqmin solid #fff8eb; opacity:.92; }
+.collage { background:var(--custom-panel,var(--spot)); color:var(--night); }
+.collage .geometry { scale:var(--panel-size,1); inset:17% -10% 12% 25%; transform:rotate(-8deg); background:var(--custom-background,#fff8eb); }
+.collage .art { left:34%; right:7%; top:18%; bottom:23%; transform:rotate(4deg); border:1cqmin solid var(--custom-background,#fff8eb); }
+.collage .art-fragment { left:6%; width:29%; height:21%; top:18%; transform:rotate(-8deg); border:.8cqmin solid var(--custom-background,#fff8eb); opacity:.92; }
 .collage .art-fragment .subject { object-position:70% 56%; transform:scale(1.6); transform-origin:29% 66%; }
-.collage .copy { left:6.2%; width:78%; height:35%; top:48%; padding:2.05cqmin; background:#fff8eb; justify-content:center; }
+.collage .copy { left:6.2%; width:78%; height:35%; top:48%; padding:2.05cqmin; background:var(--custom-background,#fff8eb); justify-content:center; }
 .collage h1 { font-size:9.6cqmin; }
 .collage footer { color:var(--night); }
 
 /* Minimal premium corporate grid with a narrow, color-anchored image column. */
-.corporate { background:#f4f3ef; }
+.corporate { background:var(--custom-background,#f4f3ef); }
 .corporate header { border-bottom:.22cqmin solid #bcc1cb; width:87.6%; padding-bottom:1cqmin; }
-.corporate .geometry { inset:17% 6.2% 13% 53%; background:var(--brand); }
+.corporate .geometry { inset:17% 6.2% 13% calc(93.8% - 40.8% * var(--panel-size,1)); background:var(--custom-panel,var(--brand)); }
 .corporate .art { left:56%; right:6.2%; top:17%; bottom:16.5%; }
 .corporate .copy { left:6.2%; width:44%; top:19%; height:64%; padding-right:.9cqmin; justify-content:center; }
-.corporate h1 { font:700 8.7cqmin/.98 Georgia,serif; text-wrap:wrap; color:var(--night); }
+.corporate h1 { font:700 8.7cqmin/.98 Georgia,"Poster Noto Sans",serif; text-wrap:wrap; color:var(--night); }
 .corporate .support { font-size:3.15cqmin; }
 .corporate footer { border-top:.22cqmin solid #bcc1cb; padding-top:.7cqmin; }
 
 /* Learning graphic with a rule grid and information strip. */
-.infographic { background:#f0f6f2; color:var(--night); }
+.infographic { background:var(--custom-background,#f0f6f2); color:var(--night); }
 .infographic .geometry {
   inset:12% 0 0; background-image:linear-gradient(#1b365821 1px,transparent 1px),
-    linear-gradient(90deg,#1b365821 1px,transparent 1px); background-size:4.6cqmin 4.6cqmin;
+    linear-gradient(90deg,#1b365821 1px,transparent 1px); background-size:calc(4.6cqmin * var(--panel-size,1)) calc(4.6cqmin * var(--panel-size,1));
   mask-image:linear-gradient(90deg,#000,transparent 90%);
 }
 .infographic .copy { left:6.2%; width:83%; top:15%; height:25%; }
 .infographic h1 { font-size:10.6cqmin; }
-.infographic .support { border-left:.5cqmin solid var(--brand); padding-left:1.6cqmin; }
-.infographic .art { left:9%; right:9%; top:44%; bottom:13%; border:.55cqmin solid var(--brand); outline:1.2cqmin solid #f0f6f2; }
-.infographic footer { background:#f0f6f2; }
+.infographic .support { border-left:.5cqmin solid var(--mark,var(--brand)); padding-left:1.6cqmin; }
+.infographic .art { left:9%; right:9%; top:44%; bottom:13%; border:.55cqmin solid var(--mark,var(--brand)); outline:1.2cqmin solid var(--custom-background,#f0f6f2); }
+.infographic footer { background:var(--custom-background,#f0f6f2); }
 
 /* Short landscape exports have a side-by-side reading order. */
 @media (min-aspect-ratio: 6/5) {
   .poster header { left:5%; top:5%; height:11%; width:90%; font-size:2.6cqmin; }
   .poster .mark, .poster .monogram { height:5cqmin; width:5cqmin; }
   .poster .logo { max-height:5cqmin; }
-  .poster .geometry { inset:0 0 0 57%; transform:none; border:0; }
+  .poster .geometry { inset:0 0 0 calc(100% - 43% * var(--panel-size,1)); scale:none; transform:none; border:0; }
   .poster .art { left:57%; right:4%; top:17%; bottom:10%; transform:none; border-radius:1.3cqmin; }
-  .poster .art-fragment { display:none; }
+  .poster .art-fragment, .illustrated::after { display:none; }
   .poster .copy { left:5%; top:22%; width:48%; height:54%; padding:0; background:transparent; justify-content:center; }
   .poster h1 { font-size:7.1cqmin; text-wrap:wrap; }
   .poster .support { font-size:2.6cqmin; }
   .poster footer { left:5%; top:82%; height:14%; width:48%; padding:0; border:0; }
-  .photographic { background:var(--night); color:#fff; }
+  .photographic { background:var(--custom-background,var(--night)); color:#fff; }
   .photographic header { color:var(--night); width:max-content; }
   .coaching footer, .illustrated footer { color:var(--ink); }
+}
+
+/* Images and texts added in the poster editor, in the middle until they are moved. Behind the text they start from
+   z-index 1, in front of it from 70 (poster.mjs). */
+.extra { position:absolute; left:50%; top:50%; width:25cqw; height:auto; translate:-50% -50%; }
+
+/* An added text is centred; its shape is sized by its font. */
+.note {
+  position:absolute; left:50%; top:50%; translate:-50% -50%; width:max-content; max-width:80cqw; display:grid; place-items:center;
+  font-size:5cqmin; font-weight:800; line-height:1.08; letter-spacing:-.02em; text-align:center; white-space:pre-line; overflow-wrap:anywhere;
+}
+.note:not([data-shape=plain]) { background:var(--spot); color:#1a2131; }
+.note[data-shape=pill] { padding:.38em .85em; border-radius:9em; }
+.note[data-shape=box] { padding:.42em .65em; border-radius:.2em; }
+.note[data-shape=circle] { padding:.7em; aspect-ratio:1; border-radius:50%; }
+.note[data-shape=burst] {
+  padding:1em; aspect-ratio:1;
+  clip-path:polygon(50.0% 0.0%,58.3% 8.3%,69.1% 3.8%,73.6% 14.7%,85.4% 14.6%,85.3% 26.4%,96.2% 30.9%,91.7% 41.7%,100.0% 50.0%,91.7% 58.3%,96.2% 69.1%,85.3% 73.6%,85.4% 85.4%,73.6% 85.3%,69.1% 96.2%,58.3% 91.7%,50.0% 100.0%,41.7% 91.7%,30.9% 96.2%,26.4% 85.3%,14.6% 85.4%,14.7% 73.6%,3.8% 69.1%,8.3% 58.3%,0.0% 50.0%,8.3% 41.7%,3.8% 30.9%,14.7% 26.4%,14.6% 14.6%,26.4% 14.7%,30.9% 3.8%,41.7% 8.3%);
+}
+
+/* Parts removed in the poster editor. What is left takes over the space where the layout depends on it. */
+.hide-mark .mark, .hide-name header > span, .hide-mark.hide-name header, .hide-headline h1, .hide-support .support,
+.hide-cta .cta, .hide-contact .contact, .hide-art .art, .hide-art .art-fragment, .hide-panel .geometry,
+.hide-headline.hide-support .copy, .hide-headline .copy:not(:has(.support:not(:empty))) { display:none !important; }
+.photographic.hide-mark header { padding-left:2cqmin; }
+.photographic.hide-name header { padding-right:.7cqmin; }
+.photographic.hide-art { background:var(--custom-background,var(--night)); }
+@media (max-aspect-ratio: 6/5) {
+  .photographic.hide-panel .art { inset:0; }
+  .illustrated.hide-panel footer, .coaching.hide-panel footer { color:var(--ink); }
 }

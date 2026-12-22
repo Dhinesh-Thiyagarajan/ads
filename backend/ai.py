@@ -242,7 +242,7 @@ class Writer:
             f"Weakest posts: {data(bottom)}. Business: {json.dumps(profile, ensure_ascii=False)}")
 
     def draft(self, profile, idea, platform: Platform, guidance="", instructions="", carousel=False, previous=None,
-              examples=()):
+              examples=(), art_style=""):
         approach = {"linkedin":"a thoughtful professional insight with readable paragraphs",
                     "instagram":"a concise hook and an inviting short caption",
                     "facebook":"a warm community-focused post with a clear action",
@@ -263,6 +263,7 @@ class Writer:
             f"infographic for explanations, and corporate, editorial, collage or split when appropriate. "
             f"In image_prompt describe one original subject-specific illustration or photo, its focal subject, "
             f"setting and props, without typography or a finished layout; boards, pages and screens in it are blank. "
+            + art_style +
             f"In supporting_text write one short natural sentence (under 110 characters) for the poster with a "
             f"specific fact supplied by the business, such as the course level or batch size, without labels like "
             f"'Audience:'. Leave it empty when unclear. "

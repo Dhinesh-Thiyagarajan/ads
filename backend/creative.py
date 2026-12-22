@@ -7,6 +7,8 @@ import re
 import subprocess
 from collections.abc import Mapping
 
+from PIL import ImageOps
+
 from . import core, media
 
 
@@ -69,10 +71,19 @@ def choose_direction(profile, topic, preferred=None, used: Mapping[str,int] | No
     return min(ranked, key=lambda direction: used.get(direction,0))
 
 
-def art_prompt(profile, brief, direction):
+def art_prompt(profile, brief, direction, theme=None):
+    """The image model's prompt. A theme's style comes first, where diffusion models weigh it most, and replaces
+    the direction's own style words, so an anime theme never asks for "editorial photography"."""
     topic = brief.get("topic") or brief.get("headline") or profile["name"]
     _, scene = visual_context(profile,topic)
     subject = brief.get("image_prompt") or f"An original visual about {topic}"
+    if theme:
+        return (
+            f"{theme['prompt']}. {subject}. Visual context: {scene}. "
+            f"One focal artwork for a designed advertisement in {theme['label'].lower()} style, subject fully visible, "
+            "balanced edges. Artwork only, no finished poster, no captions, no brand marks. No text, letters, numbers "
+            "or writing anywhere: boards, books, papers and screens are blank or show simple shapes."
+        )
     return (
         f"{subject}. {DIRECTIONS[direction]}. Visual context: {scene}. "
         "One focal artwork for a designed advertisement, subject fully visible, clean forms and balanced edges. "
@@ -99,18 +110,19 @@ def art_dimensions(direction):
     return 768,768
 
 
-def generate_art(profile, brief, cfg, reference=None, *, seed=None):
+def generate_art(profile, brief, cfg, reference=None, *, seed=None, theme=None):
     direction = brief["direction"]
+    prompt = art_prompt(profile,brief,direction,theme)
     if cfg.image_mode == "claude":
         from .ai import Claude, GenerationError
         try:
-            svg = Claude(cfg).illustration(art_prompt(profile,brief,direction),*art_dimensions(direction))
+            svg = Claude(cfg).illustration(prompt,*art_dimensions(direction))
         except GenerationError as exc:
             raise media.ImageServiceError(f"Claude artwork failed. {exc}") from exc
         return "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode("ascii")
     try:
-        return media.ComfyUI(cfg).generate(art_prompt(profile,brief,direction),reference,
-                                           dimensions=art_dimensions(direction),seed=seed)
+        return media.ComfyUI(cfg).generate(prompt,reference,dimensions=art_dimensions(direction),seed=seed,
+                                           negative=theme["negative"] if theme else "")
     except (ValueError, KeyError, TypeError) as exc:
         raise media.ImageServiceError("ComfyUI returned an invalid artwork response.") from exc
 
@@ -129,23 +141,64 @@ FONTS = {"sans": 'Arial,"Helvetica Neue",sans-serif', "serif": 'Georgia,"Times N
          "rounded": '"Trebuchet MS",Verdana,sans-serif', "condensed": '"Arial Narrow","Roboto Condensed",Impact,sans-serif'}
 
 
-def compose(profile, brief, dimensions, artwork, logo=None, *, font="sans", counter=""):
-    if artwork is None:
-        raise media.ImageServiceError("There is no subject artwork. Connect ComfyUI or upload a reference image.")
+def poster_pages(details, creative, kit):
+    """The profile to print and one brief per image: a single poster, or a carousel's cover and slides."""
+    profile = dict(details)
+    if not kit.show_contact:
+        profile["contact"] = profile["website"] = ""
+    brief = dict(creative,page=0)
+    # Text typed in the poster editor wins over the brand kit's usual call to action.
+    if kit.default_cta and not (creative.get("design") or {}).get("own_cta"):
+        brief["call_to_action"] = kit.default_cta
+    slides = creative.get("slides") or []
+    total = len(slides) + 1
+    return profile, [brief] + [
+        dict(brief,page=number-1,headline=slide["headline"],supporting_text=slide.get("text",""),
+             call_to_action=brief.get("call_to_action","") if number == total else "")
+        for number,slide in enumerate(slides,2)]
+
+
+def poster_layout(profile, brief, *, font="sans", counter=""):
+    """Everything on a poster except its size and images. The poster editor starts from this too."""
     topic = brief.get("topic") or profile["name"]
     direction = brief.get("direction")
     if direction not in DIRECTIONS:
         direction = choose_direction(profile,topic)
-    payload = {
-        "width":dimensions[0], "height":dimensions[1], "direction":direction,
-        "name":profile["name"], "primary":profile["primary"], "secondary":profile["secondary"],
+    changes = brief.get("design") or {}
+    contact = changes.get("contact")
+    style = changes.get("style")
+    if style and changes.get("direction") != direction:
+        # Positions and colours were chosen on one layout; they mean nothing on another. The font and anything added stay, and so do removed parts,
+        # except the coloured banner, which every layout has its own version of.
+        hidden = [part for part in style.get("hidden") or [] if part != "panel"]
+        style = {key:value for key,value in (("hidden",hidden),("font",style.get("font")),("images",style.get("images")),("texts",style.get("texts")),("order",style.get("order"))) if value} or None
+    return {
+        "direction":direction, "name":changes.get("name") or profile["name"], "primary":profile["primary"], "secondary":profile["secondary"],
         "headline":brief.get("headline") or topic,
         "support":brief.get("supporting_text") or "",
         "cta":brief.get("call_to_action") or "",
-        "contact":contact_line(profile,brief.get("call_to_action") or ""),
-        "art":embedded_image(artwork), "logo":embedded_image(logo),
-        "font":FONTS.get(font,FONTS["sans"]), "counter":counter,
+        "contact":contact_line(profile,brief.get("call_to_action") or "") if contact is None else contact,
+        "font":FONTS.get(font,FONTS["sans"]), "counter":counter, "page":brief.get("page",0),
+        "design":style,
     }
+
+
+def restyle(style, wide):
+    """A poster's style for another platform's image. Between a wide poster and an upright one the parts sit in
+    different places, so where they were moved means nothing there; colours, fonts and added things stay."""
+    if not wide:
+        return style
+    place = {"x","y","size","width"}
+    return {**style,"elements":{part:{key:value for key,value in values.items() if key not in place}
+                                for part,values in (style.get("elements") or {}).items()}}
+
+
+def compose(profile, brief, dimensions, artwork, logo=None, *, font="sans", counter="", images=()):
+    if artwork is None:
+        raise media.ImageServiceError("There is no subject artwork. Connect ComfyUI or upload a reference image.")
+    payload = {**poster_layout(profile,brief,font=font,counter=counter), "width":dimensions[0], "height":dimensions[1],
+               "art":embedded_image(artwork), "logo":embedded_image(logo),
+               "images":[embedded_image(ImageOps.contain(image,(1200,1200)) if max(image.size) > 1200 else image) for image in images]}
     try:
         result = subprocess.run(
             ["node",str(core.ROOT / "frontend/posters/render.mjs")],input=json.dumps(payload).encode(),

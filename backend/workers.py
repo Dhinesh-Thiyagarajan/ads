@@ -10,7 +10,7 @@ from datetime import timedelta
 import httpx
 from psycopg.types.json import Jsonb
 
-from . import core, creative as design, gpu, growth, media, quality, social, whatsapp
+from . import core, creative as design, gpu, growth, media, quality, social, themes, whatsapp
 from .ai import GenerationError, Ollama, engine, fingerprint, next_run, similar_topics, slots
 from .schemas import AIConfig, BrandKit
 from .workflow import snapshot
@@ -81,9 +81,11 @@ def render_set(brand, creative, platform=None):
     cfg = AIConfig.model_validate(brand["settings"])
     kit = BrandKit.model_validate(brand.get("brand_kit") or {})
     business_id = brand["business_id"]
+    logo_id = (creative.get("design") or {}).get("logo_id") or brand["logo_id"]  # the poster editor can set its own
     with core.db() as conn:
         assets = [media.decode_image(media.media_file(conn,business_id,identifier).read_bytes())
-                  if identifier else None for identifier in (brand["logo_id"],brand["reference_id"])]
+                  if identifier else None for identifier in (logo_id,brand["reference_id"])]
+        extras = media.poster_images(conn,business_id,creative)
         saved = creative.get("artwork_id")
         artwork = (media.decode_image(media.media_file(conn,business_id,saved).read_bytes())
                    if saved and conn.execute("SELECT 1 FROM media WHERE business_id=%s AND id=%s",(business_id,saved)).fetchone()
@@ -91,6 +93,7 @@ def render_set(brand, creative, platform=None):
         photo = None if artwork else library_photo(conn,business_id,kit.artwork)
         if photo:
             artwork = media.decode_image(media.media_file(conn,business_id,photo["id"]).read_bytes())
+        theme = themes.get(conn,creative.get("theme"))
     logo, reference = assets
     creative["direction"] = design.choose_direction(brand["details"],creative["topic"],creative.get("direction"))
     source = "saved" if saved and artwork else "library" if photo else cfg.image_mode
@@ -98,7 +101,7 @@ def render_set(brand, creative, platform=None):
         artwork = reference
         if cfg.image_mode in {"comfyui","claude"}:
             try:
-                artwork = design.generate_art(brand["details"],creative,cfg,reference)
+                artwork = design.generate_art(brand["details"],creative,cfg,reference,theme=theme)
             except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                 raise ArtworkWaiting("The image service is not reachable.") from exc
             except httpx.HTTPError as exc:
@@ -108,23 +111,14 @@ def render_set(brand, creative, platform=None):
                 creative["artwork_id"] = media.write_media(conn,business_id,"creative",artwork,{"role":"artwork"})["id"]
     if photo:
         creative["artwork_id"] = photo["id"]
-    profile = dict(brand["details"])
-    if not kit.show_contact:
-        profile["contact"] = profile["website"] = ""
-    brief = dict(creative)
-    if kit.default_cta:
-        brief["call_to_action"] = kit.default_cta
+    profile, pages = design.poster_pages(brand["details"],creative,kit)
     size = design.poster_size(platform,(cfg.width,cfg.height))
-    slides = creative.get("slides") or []
-    total = len(slides) + 1
-    pages = [brief] + [dict(brief,headline=slide["headline"],supporting_text=slide.get("text",""),
-                            call_to_action=brief.get("call_to_action","") if number == total else "")
-                       for number,slide in enumerate(slides,2)]
+    total = len(pages)
     model = {"comfyui":cfg.image_model,"claude":cfg.claude_model}.get(cfg.image_mode)
-    metadata = {"engine":cfg.image_mode,"model":model,"artwork":source,
-                "reference_id":brand["reference_id"],"logo_id":brand["logo_id"],"creative":creative,
+    metadata = {"engine":cfg.image_mode,"model":model,"artwork":source,"theme":theme["key"] if theme else None,
+                "reference_id":brand["reference_id"],"logo_id":logo_id,"creative":creative,
                 "brand":{"name":brand["details"]["name"],"primary":brand["details"]["primary"],"secondary":brand["details"]["secondary"]}}
-    return [(design.compose(profile,page,size,artwork,logo,font=kit.font,counter=f"{number}/{total}" if slides else ""),
+    return [(design.compose(profile,page,size,artwork,logo,font=kit.font,images=extras,counter=f"{number}/{total}" if total > 1 else ""),
              dict(metadata,slide=number)) for number,page in enumerate(pages,1)]
 
 
@@ -200,6 +194,8 @@ def plan(job, brand, model):
         ).fetchall()
         guidance = growth.active_guidance(conn,business_id)
         examples = growth.examples(conn,business_id)
+        # The plan's own theme, else the brand kit's default. "auto" means none: each direction sets the style.
+        theme = themes.get(conn,job.get("theme") or BrandKit.model_validate(brand.get("brand_kit") or {}).theme)
     excluded = [row["title"] for row in recent[:22]]
     trials = experiment_count(job["count"],guidance)
     ideas = model.strategy(brand["details"],excluded,job["count"],job["days"],guidance=guidance,experiments=trials)
@@ -237,7 +233,7 @@ def plan(job, brand, model):
     work = [(index, idea, platforms[index % len(platforms)]) for index, idea in enumerate(unique)]
     copies = parallel(lambda item: (item[1], item[2], *checked_draft(
         model, brand["details"], item[1].model_dump(), item[2], guidance="" if item[1].topic in experiments else guidance,
-        carousel=carousel(item[0], item[2]), examples=examples)), work)
+        carousel=carousel(item[0], item[2]), examples=examples, art_style=themes.writer_note(theme))), work)
     with core.db() as conn:
         hours, _ = growth.best_hours(conn, business_id, brand["timezone"])
     dates = slots(len(copies),job["days"],brand["timezone"],{x["scheduled_at"] for x in occupied},hours=hours)
@@ -252,6 +248,8 @@ def plan(job, brand, model):
         creative = copy.model_dump(exclude={"caption","hashtags"}) | {"topic":idea.topic,"needs_art":True}
         if idea.topic in experiments:
             creative["experiment"] = True
+        if theme:
+            creative["theme"] = theme["key"]
         direction = design.choose_direction(brand["details"],idea.topic,copy.direction,directions)
         directions[direction] += 1
         creative["direction"] = direction
@@ -298,10 +296,23 @@ def regenerate(job, brand, model):
         guidance = growth.active_guidance(conn,job["business_id"])
         examples = growth.examples(conn,job["business_id"])
     creative = dict(post["creative"],topic=post["topic"])
+    if job.get("theme") == themes.AUTO:
+        creative.pop("theme",None)
+    elif job.get("theme"):
+        creative["theme"] = job["theme"]
+    with core.db() as conn:
+        theme = themes.get(conn,creative.get("theme"))
     caption, hashtags = post["caption"], post["hashtags"]
     needs_art = False
     if job["mode"]=="image":
         creative.pop("artwork_id",None)  # a new image means new artwork
+        style = (creative.get("design") or {}).get("style") or {}
+        if style:  # the new picture goes back on a poster it was removed from, without the old one's crop
+            elements = dict(style.get("elements") or {})
+            if "art" in elements:
+                elements["art"] = {key:value for key,value in elements["art"].items() if key not in {"zoom","focus_x","focus_y"}}
+            creative["design"] = {**creative["design"],"style":{**style,"elements":elements,
+                                  "hidden":[part for part in style.get("hidden") or [] if part != "art"]}}
         needs_art = True
     else:
         idea = {"topic":post["topic"],"category":post["category"],"angle":"Develop a fresh take on the current topic."}
@@ -309,11 +320,14 @@ def regenerate(job, brand, model):
         previous = {"caption":post["caption"],"headline":creative.get("headline",""),
                     "slides":creative.get("slides",[])} if job["instructions"] else None
         copy, _ = checked_draft(model,brand["details"],idea,post["platform"],guidance=guidance,
-                                instructions=job["instructions"],carousel=carousel,previous=previous,examples=examples)
+                                instructions=job["instructions"],carousel=carousel,previous=previous,examples=examples,
+                                art_style=themes.writer_note(theme))
         caption = copy.caption
         hashtags = [] if post["platform"] == "google_business" else copy.hashtags
         if bool(job["instructions"]) or job["mode"] == "carousel" or not post["media_ids"]:
             creative.update(copy.model_dump(exclude={"caption","hashtags"}))
+            if creative.get("design"):
+                creative["design"] = {**creative["design"],"own_cta":False}  # the rewrite replaced that text
             if not carousel:
                 creative.pop("slides",None)
             needs_art = bool(post["media_ids"]) or job["mode"] == "carousel"

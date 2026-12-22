@@ -72,6 +72,22 @@ The installer checks the official SHA-256 hash and installs the tested ComfyUI r
 
 The Qwen-Image and Z-Image graphs follow ComfyUI's published templates. They have not yet been run against a real GPU server, so check the first images when you set one up.
 
+### Image themes
+
+A theme sets the art style of the artwork: **Realistic photo, Anime, Cartoon, Infographic, 3D render, Watercolor, Flat minimal, Cinematic** and **Comic book** are built in (`backend/themes.py`). Clients choose one in **Generate content**, redraw one post in another theme from the post editor (**Image theme → Redraw in this theme**), and set a default in **Brand & media → Default image theme**. *Automatic* means no theme: the design direction sets the style, as before.
+
+Each theme has three prompts:
+
+| Part | Goes to | Example (Anime) |
+|---|---|---|
+| Style prompt | The start of the image prompt, where diffusion models weigh words most. It replaces the design direction's own style words. | `anime illustration, Japanese animation key visual, clean cel shading, crisp line art…` |
+| Keep out | Added to the negative prompt (SDXL and Qwen-Image; Z-Image Turbo has no negative prompt) | `photo, photorealistic, realistic skin, 3d render…` |
+| Text-model hint | The caption writer, so its `image_prompt` describes a scene that suits the style | `Describe an anime scene: the characters (age, outfit, pose, expression)…` |
+
+The design direction still chooses the poster layout and the artwork's shape. The "no text in the artwork" rule applies to every theme, infographics included, because the app adds the words itself.
+
+Admins manage themes under **Image themes** in the admin console: add a theme, rewrite a built-in theme's prompts (and **Reset to original**), or archive a theme to hide it from clients. Posts that already use an archived theme still draw in it. Themes are shared by every client.
+
 ### Reference images
 
 Upload an optional subject photo or illustration in **Business profile → Reference image**. ComfyUI can use it as an image-to-image reference, and the reference strength controls how closely the model follows it. Use **Design direction** in the draft editor to change the layout, save, and click **Regenerate image**.

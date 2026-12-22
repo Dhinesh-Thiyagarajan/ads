@@ -32,6 +32,7 @@ Nothing goes out without a person's say: a post publishes only after someone app
 | **Content planning** | Builds a content plan from the business profile (what it sells, audience, goals, verified facts) and fills a calendar on a schedule you choose: daily, Mon/Wed/Fri, weekly, custom weekdays, or only when asked. |
 | **Writing** | Captions, hashtags and poster copy per platform, using only the facts you have approved, so the AI doesn't invent prices or claims. |
 | **Poster design** | AI artwork plus the business logo, headline, supporting text, call to action and contact details, laid out in several design directions. Text is added by the app, so it is always spelled correctly. |
+| **Image themes** | Pick the art style of the posters: realistic photo, anime, cartoon, infographic, 3D render, watercolor, flat minimal, cinematic or comic book. Choose one when generating content, redraw a single post in another theme from the editor, or set a default in the brand kit; ads use the theme of the post they promote. Each theme sends its own style prompt and things to avoid to the image model, and tells the text model how to describe the artwork. Admins add their own themes, or rewrite a built-in theme's prompts, under **Image themes** in the admin console ([docs/models.md](docs/models.md#image-themes)). |
 | **Approval queue** | Every draft waits for review. Edit the caption or design, approve or reject one by one or in bulk, and pick the account and time to publish. Rejecting asks why (wrong facts, tone, image, too long…), and **Ask for changes** rewrites a draft from the owner's own words; both feed the monthly learning. Each draft is checked for prices, phone numbers, links and claims that aren't in the profile, and over-long captions or too many hashtags. |
 | **WhatsApp approvals** | New drafts arrive on the owner's WhatsApp with a link that opens a phone-sized review page: approve, reject or ask for changes without signing in. Links last 72 hours. Leads, complaints, failed posts and expiring account connections are sent too. |
 | **Carousels and sizes** | Every Nth post (set per client) is a 2–6 slide carousel. Posters are drawn at each platform's best size: 1080×1350 for Instagram and Facebook, 1200×1200 for LinkedIn, 1200×900 for Google Business Profile. |
@@ -279,8 +280,8 @@ Admins and clients sign in on the same page but get different apps.
 ## Tests
 
 ```sh
-# Backend: 112 tests, run in a temporary PostgreSQL schema and never touching your data
-python -m unittest backend.tests.test_platform backend.tests.test_growth backend.tests.test_models backend.tests.test_admin backend.tests.test_features backend.tests.test_pipeline backend.tests.test_guardrails
+# Backend: 133 tests, run in a temporary PostgreSQL schema and never touching your data
+python -m unittest backend.tests.test_platform backend.tests.test_growth backend.tests.test_models backend.tests.test_admin backend.tests.test_features backend.tests.test_pipeline backend.tests.test_guardrails backend.tests.test_auto_budget backend.tests.test_meta_analytics backend.tests.test_themes backend.tests.test_poster_editor
 
 # Frontend type-check and production build
 npm --prefix frontend run build
@@ -314,7 +315,9 @@ backend/
   totp.py            Two-step sign-in codes
   growth_api.py      API: comments, ads, insights
   ai.py              Text engines (Ollama, model server, Claude) and prompts
-  creative.py        Poster layout and design directions
+  creative.py        Poster layout, design directions and the artwork prompt
+  themes.py          Image themes (anime, cartoon, realistic, infographic…) and their prompts
+  cutout.py          Background removal for poster photos, on this computer (IS-Net; downloads 170 MB on first use)
   media.py           ComfyUI image workflows (SDXL, Qwen-Image, Z-Image)
   social.py          Facebook, Instagram, LinkedIn and Google Business publishing, metrics, comments, DMs
   ads.py             Meta Ads and Google Ads, plus the sandbox

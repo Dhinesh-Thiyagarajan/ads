@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from psycopg.types.json import Jsonb
 
-from . import admin_api, ads, content_api, core, gpu, growth, growth_api, media, social, totp, whatsapp, workflow
+from . import admin_api, ads, content_api, core, gpu, growth, growth_api, media, social, themes, totp, whatsapp, workflow
 from .ai import Claude, GenerationError, engine, next_run
 from .schemas import AIConfig, Choice, Decision, LinkToken, Login, Member, Plan, PostEdit, Profile, Regenerate, Register, Sections, Settings, SetupPassword, TwoFactorCode
 
@@ -388,7 +388,7 @@ def business(bid: int,request: Request):
         return {"badges":badges,"sandbox":ads.sandbox_enabled(),"business":row,"profile":profile,"ai":ai,"counts":{x["status"]:x["count"] for x in states},
                 "posts":posts,"notifications":notices,"jobs":jobs,"accounts":safe_accounts(conn,bid),
                 "providers":providers,"public_media_configured":bool(core.MEDIA_ORIGIN),
-                "messaging":social.messaging_enabled(),"whatsapp_configured":whatsapp.configured(),
+                "messaging":social.messaging_enabled(),"whatsapp_configured":whatsapp.configured(),"image_themes":themes.choices(conn),
                 "gpu":{"plans_ready_by":gpu.ready_by("plan"),"rewrites_ready_by":gpu.ready_by("rewrite")}}
 
 
@@ -526,19 +526,20 @@ def generate_plan(bid: int,body: Plan,request: Request):
     with core.db() as conn:
         _,actor = core.tenant(conn,request,bid)
         core.rate_limit(f"generate:{actor['id']}",20,3600)
+        theme = themes.check(conn,body.theme)
         job = conn.execute(
-            """INSERT INTO generation_jobs(business_id,mode,days,count) VALUES (%s,'plan',%s,%s)
-               ON CONFLICT DO NOTHING RETURNING id,state""",(bid,body.days,body.count)
+            """INSERT INTO generation_jobs(business_id,mode,days,count,theme) VALUES (%s,'plan',%s,%s,%s)
+               ON CONFLICT DO NOTHING RETURNING id,state""",(bid,body.days,body.count,theme)
         ).fetchone()
         if not job:
             job = conn.execute(
-                """UPDATE generation_jobs SET ready_at=now(),days=%s,count=%s,source='manual'
+                """UPDATE generation_jobs SET ready_at=now(),days=%s,count=%s,theme=%s,source='manual'
                    WHERE business_id=%s AND mode='plan' AND state='queued' AND source='onboarding' RETURNING id,state""",
-                (body.days,body.count,bid)
+                (body.days,body.count,theme,bid)
             ).fetchone()
         if not job:
             raise HTTPException(409,"A content plan is already being generated.")
-        core.audit(conn,bid,"generation.requested",actor["id"],job_id=job["id"])
+        core.audit(conn,bid,"generation.requested",actor["id"],job_id=job["id"],theme=theme)
         return job
 
 
@@ -578,7 +579,10 @@ def regenerate_post(bid: int,pid: int,mode: str,body: Regenerate,request: Reques
         row = workflow.post_row(conn,bid,pid,True)
         if mode == "carousel" and row["platform"] == "google_business":
             raise HTTPException(422,"Google Business Profile posts have one image.")
-        return workflow.queue_regeneration(conn,row,mode,body.revision,actor["id"],body.instructions)
+        if body.theme is not None and mode == "caption":
+            raise HTTPException(422,"Choose an image theme when regenerating the image or making a carousel.")
+        return workflow.queue_regeneration(conn,row,mode,body.revision,actor["id"],body.instructions,
+                                           themes.check(conn,body.theme))
 
 
 @app.delete("/api/businesses/{bid}/posts/{pid}")
@@ -597,7 +601,8 @@ def delete_post(bid: int,pid: int,revision: int,request: Request):
 
 @app.post("/api/businesses/{bid}/media/{kind}",status_code=201)
 def upload_media(bid: int,kind: str,request: Request,file: UploadFile = File(...)):
-    if kind not in {"creative","logo","reference","library"}:
+    # A poster logo is stored like a logo (keeping its transparency) but doesn't replace the brand's.
+    if kind not in {"creative","logo","reference","library","poster_logo","poster_image"}:
         raise HTTPException(404,"Unknown media type.")
     with core.db() as conn:
         _,actor = core.tenant(conn,request,bid)
@@ -606,7 +611,11 @@ def upload_media(bid: int,kind: str,request: Request,file: UploadFile = File(...
             image = media.decode_image(file.file.read(media.LIMIT+1))
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
-        item = media.write_media(conn,bid,kind,image,{"engine":"upload","name":(file.filename or "")[-120:]})
+        stored = "logo" if kind == "poster_logo" else kind
+        if kind == "poster_image":  # an image added to one poster: a cut-out keeps its transparency, a photo is a JPEG
+            image.thumbnail((2000,2000))
+            stored = "logo" if image.getchannel("A").getextrema()[0] < 255 else "creative"
+        item = media.write_media(conn,bid,stored,image,{"engine":"upload","name":(file.filename or "")[-120:]})
         if kind == "library":
             conn.execute("UPDATE media SET label=%s WHERE id=%s",(os.path.splitext(file.filename or "")[0][:120],item["id"]))
         if kind in {"logo","reference"}:

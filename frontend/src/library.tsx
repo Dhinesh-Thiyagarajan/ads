@@ -1,6 +1,6 @@
 import {Archive, Check, ImagePlus, Save} from 'lucide-react';
 import {useCallback,useEffect,useState} from 'react';
-import {api,defaultBrandKit,errorMessage,media,root,type BrandKit,type LibraryPhoto,type Snapshot} from './data';
+import {AUTO_THEME,api,defaultBrandKit,errorMessage,media,root,type BrandKit,type LibraryPhoto,type Snapshot} from './data';
 import {Empty,PageTitle} from './common';
 
 const FONT_NAMES:Record<BrandKit['font'],string> = {sans:'Clean sans-serif', serif:'Classic serif', rounded:'Friendly rounded', condensed:'Bold condensed'};
@@ -67,6 +67,10 @@ export function BrandMedia({snap,refresh}:{snap:Snapshot;refresh:()=>Promise<voi
           <option value="ai">AI-made images</option><option value="library">My photos (AI when the library is empty)</option><option value="mixed">Half my photos, half AI</option></select>
           <small className="muted">Real photos of your place and people usually do better than generated ones.</small></label>
         <label>Call to action on every poster<input maxLength={60} value={kit.default_cta} placeholder="Leave empty to let each post choose" onChange={e=>setKit({...kit,default_cta:e.target.value})}/></label>
+        <label>Default image theme<select value={kit.theme} onChange={e=>setKit({...kit,theme:e.target.value})}>
+          <option value={AUTO_THEME}>Automatic (from each post's design direction)</option>
+          {snap.image_themes.map(t=><option key={t.key} value={t.key}>{t.label}</option>)}</select>
+          <small className="muted">{snap.image_themes.find(t=>t.key===kit.theme)?.description??'The art style of new posters, unless a plan picks another.'}</small></label>
         <label className="check-label"><input type="checkbox" checked={kit.show_contact} onChange={e=>setKit({...kit,show_contact:e.target.checked})}/> Show phone or website on posters</label>
       </div>
       <p className="muted">Colours and logo come from the Business profile.</p>
